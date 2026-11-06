@@ -1,0 +1,58 @@
+# Secrets
+.env
+.env.*
+!.env.example
+
+# Local data, recordings, exports, model weights
+.devdata/
+storage/
+exports/
+*.mp3
+*.wav
+*.m4a
+*.mp4
+*.webm
+*.flac
+!**/tests/fixtures/**
+models/
+*.pt
+*.bin
+*.ckpt
+*.safetensors
+.cache/
+huggingface/
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+*.egg-info/
+celerybeat-schedule*
+
+# Node / Next.js
+node_modules/
+.next/
+out/
+build/
+dist/
+*.tsbuildinfo
+next-env.d.ts
+playwright-report/
+test-results/
+
+# Temp processing files
+tmp/
+*.tmp
+*.log
+
+# OS / editors
+.DS_Store
+.idea/
+.vscode/*
+!.vscode/extensions.json

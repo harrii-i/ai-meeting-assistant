@@ -1,0 +1,82 @@
+# Local development stack.
+#   docker compose up --build
+# Host ports avoid common local defaults: Postgres -> 5433, Redis -> 6380.
+name: ai-meeting-assistant
+
+x-backend-env: &backend-env
+  APP_ENV: ${APP_ENV:-development}
+  SECRET_KEY: ${SECRET_KEY:?SECRET_KEY must be set in .env}
+  DATABASE_URL: postgresql+asyncpg://postgres:postgres@postgres:5432/meeting_assistant
+  REDIS_URL: redis://redis:6379/0
+  CORS_ORIGINS: ${CORS_ORIGINS:-http://localhost:3000}
+  LOCAL_STORAGE_PATH: /data/storage
+  STORAGE_BACKEND: local
+  MAX_UPLOAD_SIZE_MB: ${MAX_UPLOAD_SIZE_MB:-500}
+  WHISPER_MODEL: ${WHISPER_MODEL:-small}
+  WHISPER_DEVICE: ${WHISPER_DEVICE:-cpu}
+  WHISPER_COMPUTE_TYPE: ${WHISPER_COMPUTE_TYPE:-int8}
+  HUGGINGFACE_TOKEN: ${HUGGINGFACE_TOKEN:-}
+  LLM_PROVIDER: ${LLM_PROVIDER:-}
+  LLM_API_KEY: ${LLM_API_KEY:-}
+  LLM_MODEL: ${LLM_MODEL:-}
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: postgres
+      POSTGRES_DB: meeting_assistant
+    ports: ["5433:5432"]
+    volumes: [postgres-data:/var/lib/postgresql/data]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -d meeting_assistant"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  redis:
+    image: redis:7-alpine
+    command: ["redis-server", "--appendonly", "yes"]
+    ports: ["6380:6379"]
+    volumes: [redis-data:/data]
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  backend:
+    build: ./backend
+    environment: *backend-env
+    ports: ["8000:8000"]
+    volumes: [storage:/data/storage]
+    depends_on:
+      postgres: { condition: service_healthy }
+      redis: { condition: service_healthy }
+
+  # Default-queue Celery worker (lightweight tasks: exports, LLM calls, housekeeping).
+  # The GPU/CPU transcription worker is added as a separate service in Phase 3.
+  worker:
+    build: ./backend
+    command: ["celery", "-A", "app.workers.celery_app:celery_app", "worker", "-Q", "default", "--loglevel=INFO", "--concurrency=${WORKER_CONCURRENCY:-2}"]
+    environment: *backend-env
+    volumes: [storage:/data/storage]
+    healthcheck:
+      disable: true
+    depends_on:
+      postgres: { condition: service_healthy }
+      redis: { condition: service_healthy }
+
+  frontend:
+    build:
+      context: ./frontend
+      args:
+        NEXT_PUBLIC_API_URL: ${NEXT_PUBLIC_API_URL:-http://localhost:8000/api/v1}
+    ports: ["3000:3000"]
+    depends_on: [backend]
+
+volumes:
+  postgres-data:
+  redis-data:
+  storage:

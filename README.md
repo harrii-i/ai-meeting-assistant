@@ -1,0 +1,57 @@
+# MeetScribe — AI Meeting Transcription Assistant
+
+Turns meeting recordings into searchable transcripts with speaker diarization,
+word-level timestamps, AI summaries, decisions, action items and grounded Q&A.
+
+> **Status:** under active, phased development. See
+> [docs/implementation-plan.md](docs/implementation-plan.md) for what is built and verified.
+
+## Stack
+
+| Layer | Tech |
+|---|---|
+| Frontend | Next.js 16 (App Router), TypeScript (strict), Tailwind v4, shadcn/ui, TanStack Query, Zustand |
+| API | FastAPI, Pydantic v2, SQLAlchemy 2 (async), Alembic |
+| Data | PostgreSQL, Redis |
+| Background | Celery (separate `default` and `transcription` queues) |
+| Speech | WhisperX + pyannote.audio (transcription worker, Phase 3) |
+| LLM | Provider-independent abstraction (Phase 5) |
+
+## Repository layout
+
+```text
+frontend/         Next.js app
+backend/          FastAPI app, Celery workers, Alembic migrations, tests
+infrastructure/   Docker and helper scripts
+docs/             Architecture, API, schema, setup, plan
+```
+
+## Quick start
+
+See **[docs/setup-guide.md](docs/setup-guide.md)**. Short version (native):
+
+```bash
+cp .env.example .env               # set SECRET_KEY
+infrastructure/scripts/dev-postgres.sh start
+cd backend && python3 -m venv .venv && .venv/bin/pip install -r requirements-dev.txt
+.venv/bin/uvicorn app.main:app --reload
+cd ../frontend && npm install && npm run dev
+```
+
+Or: `docker compose up --build`.
+
+## Documentation
+
+- [Architecture](docs/architecture.md)
+- [API](docs/api-documentation.md)
+- [Database schema](docs/database-schema.md)
+- [Setup](docs/setup-guide.md)
+- [Implementation plan](docs/implementation-plan.md)
+
+## Third-party model access
+
+- **pyannote.audio** diarization models are gated on Hugging Face: you must accept
+  their terms and provide `HUGGINGFACE_TOKEN`. Without it, transcription will work
+  but speakers will not be separated.
+- **LLM features** need `LLM_PROVIDER`, `LLM_API_KEY` and `LLM_MODEL`. Transcript
+  excerpts are sent to the configured provider; recordings are never uploaded to it.

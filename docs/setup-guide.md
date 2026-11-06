@@ -1,0 +1,115 @@
+# Setup Guide
+
+Two supported ways to run the stack locally: **native** (no Docker) or **Docker Compose**.
+
+## Prerequisites
+
+| Tool | Version | Notes |
+|---|---|---|
+| Python | 3.11+ | 3.12 in Docker; 3.13 verified natively |
+| Node.js | 22+ | npm 10+ |
+| PostgreSQL | 14+ | Native option only (`initdb`, `pg_ctl` on PATH) |
+| Redis | 6+ | Native option only |
+| Docker + Compose v2 | — | Docker option only |
+| ffmpeg | 6+ | Needed from Phase 3 (audio extraction) — not yet required |
+
+## 1. Configure environment
+
+```bash
+cp .env.example .env
+python3 -c 'import secrets; print(secrets.token_urlsafe(48))'   # paste into SECRET_KEY
+```
+
+The backend reads the root `.env` (and `backend/.env` if present). Next.js reads
+`frontend/.env.local`:
+
+```bash
+echo "NEXT_PUBLIC_API_URL=http://localhost:8000/api/v1" > frontend/.env.local
+```
+
+If ports 3000/8000 are already in use on your machine, pick others and keep
+`CORS_ORIGINS` (backend) and `NEXT_PUBLIC_API_URL` (frontend) consistent.
+
+## 2a. Native setup (no Docker)
+
+```bash
+# PostgreSQL: a project-local cluster on :5433 (data in .devdata/, trust auth, no password)
+infrastructure/scripts/dev-postgres.sh start      # also creates meeting_assistant + meeting_assistant_test
+
+# Redis: use any local Redis; the default .env uses db 1 (tests use db 15)
+redis-cli ping
+
+# Backend
+cd backend
+python3 -m venv .venv
+.venv/bin/pip install -r requirements-dev.txt
+.venv/bin/alembic upgrade head                    # from Phase 1
+.venv/bin/uvicorn app.main:app --reload --port 8000
+
+# Celery worker (separate terminal)
+cd backend
+.venv/bin/celery -A app.workers.celery_app:celery_app worker -Q default --loglevel=INFO
+
+# Frontend (separate terminal)
+cd frontend
+npm install
+npm run dev -- -p 3000
+```
+
+Open http://localhost:3000 — the **System status** card should show the API as
+Healthy and both PostgreSQL and Redis as Connected.
+
+## 2b. Docker Compose
+
+```bash
+docker compose up --build
+```
+
+| Service | Host port |
+|---|---|
+| frontend | 3000 |
+| backend | 8000 |
+| postgres | 5433 |
+| redis | 6380 |
+
+Migrations: `docker compose run --rm backend alembic upgrade head` (from Phase 1).
+
+> **Verification status:** the compose file and Dockerfiles have been syntax-checked
+> but not yet executed — Docker was not available on the machine where Phase 0
+> was built. The native setup above is fully verified.
+
+## 3. Verify
+
+```bash
+curl -s localhost:8000/health | python3 -m json.tool       # {"status": "ok", ...}
+
+# Celery round-trip (worker must be running)
+cd backend && .venv/bin/python -c "from app.workers.tasks.system import ping; print(ping.delay().get(timeout=10))"
+```
+
+## 4. Checks
+
+```bash
+# Backend (needs the dev Postgres on :5433 and Redis running — tests use real services)
+cd backend
+.venv/bin/ruff check . && .venv/bin/ruff format --check .
+.venv/bin/mypy app
+.venv/bin/pytest
+
+# Frontend
+cd frontend
+npm run lint && npm run typecheck && npm run build
+
+# E2E (stack must be running; PW_CHANNEL=chrome uses installed Chrome, otherwise
+# run `npx playwright install chromium` once)
+BASE_URL=http://localhost:3000 PW_CHANNEL=chrome npm run test:e2e
+```
+
+## Troubleshooting
+
+- **`SECRET_KEY must be set`** — the backend refuses to start without a ≥32-char key.
+- **Health shows `database: error`** — check `DATABASE_URL` and that Postgres is
+  listening (`pg_isready -h localhost -p 5433`).
+- **Browser shows "API unreachable"** — `NEXT_PUBLIC_API_URL` is baked in at build
+  time; rebuild/restart the frontend after changing it, and make sure the frontend
+  origin is listed in `CORS_ORIGINS`.
