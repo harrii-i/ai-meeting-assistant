@@ -1,0 +1,86 @@
+import uuid
+from collections.abc import Sequence
+from typing import Any
+
+from sqlalchemy import Select, delete, func, or_, select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.models import ActionItem, Meeting, MeetingSummary, Speaker
+from app.schemas.meeting import MeetingListParams, MeetingSort
+
+SUMMARY_PREVIEW_CHARS = 280
+
+
+def _escape_like(term: str) -> str:
+    return term.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+
+
+class MeetingRepository:
+    """All queries are scoped to an owner: there is deliberately no unscoped ``get``."""
+
+    def __init__(self, session: AsyncSession) -> None:
+        self.session = session
+
+    async def add(self, meeting: Meeting) -> Meeting:
+        self.session.add(meeting)
+        await self.session.flush()
+        return meeting
+
+    async def get_for_user(
+        self, meeting_id: uuid.UUID, user_id: uuid.UUID, *, for_update: bool = False
+    ) -> Meeting | None:
+        stmt = select(Meeting).where(Meeting.id == meeting_id, Meeting.user_id == user_id)
+        if for_update:
+            stmt = stmt.with_for_update()
+        return (await self.session.execute(stmt)).scalar_one_or_none()
+
+    def _filtered(self, user_id: uuid.UUID, params: MeetingListParams) -> Select[tuple[Meeting]]:
+        stmt = select(Meeting).where(Meeting.user_id == user_id)
+        if params.q:
+            pattern = f"%{_escape_like(params.q)}%"
+            stmt = stmt.where(
+                or_(Meeting.title.ilike(pattern, escape="\\"), Meeting.description.ilike(pattern, escape="\\"))
+            )
+        if params.status:
+            stmt = stmt.where(Meeting.status.in_(params.status))
+        return stmt
+
+    async def list_for_user(
+        self, user_id: uuid.UUID, params: MeetingListParams
+    ) -> tuple[Sequence[tuple[Meeting, int, int, str | None]], int]:
+        base = self._filtered(user_id, params)
+        total = await self.session.scalar(select(func.count()).select_from(base.order_by(None).subquery())) or 0
+
+        speaker_count = (
+            select(func.count(Speaker.id)).where(Speaker.meeting_id == Meeting.id).correlate(Meeting).scalar_subquery()
+        )
+        action_item_count = (
+            select(func.count(ActionItem.id))
+            .where(ActionItem.meeting_id == Meeting.id)
+            .correlate(Meeting)
+            .scalar_subquery()
+        )
+        preview = func.left(MeetingSummary.executive_summary, SUMMARY_PREVIEW_CHARS)
+
+        order: tuple[Any, ...]
+        match params.sort:
+            case MeetingSort.OLDEST:
+                order = (Meeting.created_at.asc(), Meeting.id.asc())
+            case MeetingSort.TITLE:
+                order = (func.lower(Meeting.title).asc(), Meeting.created_at.desc())
+            case _:
+                order = (Meeting.created_at.desc(), Meeting.id.desc())
+
+        stmt = (
+            base.add_columns(speaker_count, action_item_count, preview)
+            .outerjoin(MeetingSummary, MeetingSummary.meeting_id == Meeting.id)
+            .order_by(*order)
+            .offset(params.offset)
+            .limit(params.page_size)
+        )
+        rows = (await self.session.execute(stmt)).tuples().all()
+        return rows, total
+
+    async def delete(self, meeting: Meeting) -> None:
+        # Child rows go via ON DELETE CASCADE in the database.
+        await self.session.execute(delete(Meeting).where(Meeting.id == meeting.id))

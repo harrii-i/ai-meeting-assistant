@@ -43,7 +43,7 @@ redis-cli ping
 cd backend
 python3 -m venv .venv
 .venv/bin/pip install -r requirements-dev.txt
-.venv/bin/alembic upgrade head                    # from Phase 1
+.venv/bin/alembic upgrade head                    # apply database migrations
 .venv/bin/uvicorn app.main:app --reload --port 8000
 
 # Celery worker (separate terminal)
@@ -72,7 +72,7 @@ docker compose up --build
 | postgres | 5433 |
 | redis | 6380 |
 
-Migrations: `docker compose run --rm backend alembic upgrade head` (from Phase 1).
+Migrations run automatically via the one-shot `migrate` service before the API and worker start.
 
 > **Verification status:** the compose file and Dockerfiles have been syntax-checked
 > but not yet executed — Docker was not available on the machine where Phase 0
@@ -93,7 +93,7 @@ cd backend && .venv/bin/python -c "from app.workers.tasks.system import ping; pr
 # Backend (needs the dev Postgres on :5433 and Redis running — tests use real services)
 cd backend
 .venv/bin/ruff check . && .venv/bin/ruff format --check .
-.venv/bin/mypy app
+.venv/bin/mypy app tests
 .venv/bin/pytest
 
 # Frontend

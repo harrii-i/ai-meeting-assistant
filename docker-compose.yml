@@ -46,13 +46,23 @@ services:
       timeout: 3s
       retries: 10
 
+  # One-shot: applies Alembic migrations, then exits. API and workers wait for it.
+  migrate:
+    build: ./backend
+    command: ["alembic", "upgrade", "head"]
+    environment: *backend-env
+    healthcheck:
+      disable: true
+    depends_on:
+      postgres: { condition: service_healthy }
+
   backend:
     build: ./backend
     environment: *backend-env
     ports: ["8000:8000"]
     volumes: [storage:/data/storage]
     depends_on:
-      postgres: { condition: service_healthy }
+      migrate: { condition: service_completed_successfully }
       redis: { condition: service_healthy }
 
   # Default-queue Celery worker (lightweight tasks: exports, LLM calls, housekeeping).
@@ -65,7 +75,7 @@ services:
     healthcheck:
       disable: true
     depends_on:
-      postgres: { condition: service_healthy }
+      migrate: { condition: service_completed_successfully }
       redis: { condition: service_healthy }
 
   frontend:

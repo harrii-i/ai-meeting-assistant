@@ -14,15 +14,15 @@ item is implemented **and** verified.
 - [x] Docker Compose + Dockerfiles (syntax-checked; **not executed** — Docker unavailable)
 - [x] Setup documentation
 
-## Phase 1 — Backend foundation
+## Phase 1 — Backend foundation ✅
 
-- [ ] SQLAlchemy models for the full schema + Alembic initial migration
-- [ ] Auth: register / login / refresh (rotating, revocable) / logout / me
-- [ ] Rate limiting on auth endpoints
-- [ ] Meeting CRUD with pagination, search, filtering, sorting
-- [ ] Ownership enforcement on every meeting operation
-- [ ] Storage abstraction (local backend; S3-ready interface)
-- [ ] Tests against real Postgres/Redis
+- [x] SQLAlchemy models for the full schema + Alembic initial migration (up/down/up verified, no drift)
+- [x] Auth: register / login / refresh (rotating, revocable, reuse detection) / logout / me
+- [x] Rate limiting on auth endpoints (Redis fixed window)
+- [x] Meeting CRUD with pagination, search, filtering, sorting, dashboard aggregates
+- [x] Ownership enforcement on every meeting operation (404 for other users' meetings)
+- [x] Storage abstraction (local backend; S3-ready interface; atomic writes; traversal-safe keys)
+- [x] 64 tests against real Postgres/Redis; ruff + mypy --strict clean
 
 ## Phase 2 — Frontend foundation
 Layout, sidebar, auth pages, dashboard, meeting cards, upload UI, upload endpoint.

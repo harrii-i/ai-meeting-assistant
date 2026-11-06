@@ -1,0 +1,22 @@
+from typing import Annotated
+
+from fastapi import Depends
+
+from app.api.dependencies.database import DbSession
+from app.integrations.storage import StorageBackend, get_storage
+from app.services.auth import AuthService
+from app.services.meeting import MeetingService
+
+Storage = Annotated[StorageBackend, Depends(get_storage)]
+
+
+def get_auth_service(session: DbSession) -> AuthService:
+    return AuthService(session)
+
+
+def get_meeting_service(session: DbSession, storage: Storage) -> MeetingService:
+    return MeetingService(session, storage)
+
+
+AuthServiceDep = Annotated[AuthService, Depends(get_auth_service)]
+MeetingServiceDep = Annotated[MeetingService, Depends(get_meeting_service)]

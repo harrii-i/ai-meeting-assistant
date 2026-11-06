@@ -5,8 +5,8 @@
 
 # Local data, recordings, exports, model weights
 .devdata/
-storage/
-exports/
+/storage/
+/exports/
 *.mp3
 *.wav
 *.m4a
@@ -14,7 +14,9 @@ exports/
 *.webm
 *.flac
 !**/tests/fixtures/**
-models/
+/models/
+/backend/models/
+/backend/storage/
 *.pt
 *.bin
 *.ckpt

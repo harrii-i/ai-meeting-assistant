@@ -1,0 +1,105 @@
+"""Meeting management. Every operation is scoped to the requesting user."""
+
+import logging
+import uuid
+
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.core.errors import ConflictError, NotFoundError
+from app.integrations.storage import StorageBackend, StorageError, meeting_prefix
+from app.models import Meeting, User
+from app.models.enums import MeetingStatus
+from app.repositories.meeting import MeetingRepository
+from app.schemas.common import Page
+from app.schemas.meeting import MeetingCreate, MeetingListItem, MeetingListParams, MeetingRead, MeetingUpdate
+
+logger = logging.getLogger(__name__)
+
+# While a recording is in the pipeline, the inputs that drive processing are frozen.
+ACTIVE_STATUSES = frozenset(
+    {
+        MeetingStatus.UPLOADING,
+        MeetingStatus.QUEUED,
+        MeetingStatus.PROCESSING,
+        MeetingStatus.TRANSCRIBING,
+        MeetingStatus.ALIGNING,
+        MeetingStatus.DIARIZING,
+        MeetingStatus.SUMMARIZING,
+    }
+)
+PROCESSING_INPUT_FIELDS = frozenset({"language", "expected_speakers"})
+
+
+class MeetingService:
+    def __init__(self, session: AsyncSession, storage: StorageBackend) -> None:
+        self.session = session
+        self.storage = storage
+        self.meetings = MeetingRepository(session)
+
+    async def create(self, user: User, data: MeetingCreate) -> Meeting:
+        meeting = Meeting(
+            user_id=user.id,
+            title=data.title,
+            description=data.description or None,
+            requested_language=data.language,
+            expected_speakers=data.expected_speakers,
+            status=MeetingStatus.PENDING,
+        )
+        await self.meetings.add(meeting)
+        await self.session.commit()
+        return meeting
+
+    async def get(self, user: User, meeting_id: uuid.UUID, *, for_update: bool = False) -> Meeting:
+        meeting = await self.meetings.get_for_user(meeting_id, user.id, for_update=for_update)
+        if meeting is None:
+            # Same response whether it doesn't exist or belongs to someone else.
+            raise NotFoundError("Meeting not found")
+        return meeting
+
+    async def list(self, user: User, params: MeetingListParams) -> Page[MeetingListItem]:
+        rows, total = await self.meetings.list_for_user(user.id, params)
+        items = [
+            MeetingListItem(
+                **MeetingRead.model_validate(meeting).model_dump(),
+                speaker_count=speakers,
+                action_item_count=actions,
+                summary_preview=preview,
+            )
+            for meeting, speakers, actions, preview in rows
+        ]
+        return Page[MeetingListItem].build(items, total, params)
+
+    async def update(self, user: User, meeting_id: uuid.UUID, data: MeetingUpdate) -> Meeting:
+        meeting = await self.get(user, meeting_id, for_update=True)
+        changes = data.model_dump(exclude_unset=True)
+        if PROCESSING_INPUT_FIELDS & changes.keys() and meeting.status in ACTIVE_STATUSES:
+            raise ConflictError("Language and speaker count can't be changed while the recording is being processed")
+
+        if "title" in changes:
+            meeting.title = changes["title"]
+        if "description" in changes:
+            meeting.description = changes["description"] or None
+        if "language" in changes:
+            meeting.requested_language = changes["language"]
+        if "expected_speakers" in changes:
+            meeting.expected_speakers = changes["expected_speakers"]
+        await self.session.commit()
+        return meeting
+
+    async def delete(self, user: User, meeting_id: uuid.UUID) -> None:
+        """Hard delete: database rows (cascading) then all stored files for the meeting.
+
+        Files are removed after the commit so a failed transaction never leaves a
+        meeting pointing at deleted recordings. If file removal fails the error is
+        logged with the prefix so it can be cleaned up; the meeting is already gone.
+        """
+        meeting = await self.get(user, meeting_id, for_update=True)
+        await self.meetings.delete(meeting)
+        await self.session.commit()
+        prefix = meeting_prefix(meeting_id)
+        try:
+            removed = await self.storage.delete_prefix(prefix)
+        except (StorageError, OSError):
+            logger.exception("Failed to delete stored files for meeting", extra={"storage_prefix": prefix})
+        else:
+            logger.info("Meeting deleted", extra={"meeting_id": str(meeting_id), "files_removed": removed})
