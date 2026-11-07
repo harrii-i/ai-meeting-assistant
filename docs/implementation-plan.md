@@ -41,8 +41,32 @@ Known limitations (accepted for Phase 1):
 - Rate limiting is per client IP; behind a proxy it needs trusted `X-Forwarded-For` handling (Phase 8).
 - Docker Compose files are syntax-checked but not executed here (Docker unavailable).
 
-## Phase 2 — Frontend foundation
-Layout, sidebar, auth pages, dashboard, meeting cards, upload UI, upload endpoint.
+## Phase 2 — Frontend foundation ✅
+
+- [x] App shell: persistent sidebar (desktop), drawer navigation (tablet/mobile), header with
+      breadcrumbs, quick search and user menu; light/dark/system theme
+- [x] Register / login (React Hook Form + Zod mirroring backend rules, password visibility,
+      server field errors), logout
+- [x] Session: in-memory access token, HttpOnly refresh cookie, restore on load, single-flight
+      refresh + retry on `ACCESS_TOKEN_EXPIRED`, expiry → sign-in with `?next=`; client route guards
+- [x] Centralized API client: envelope unwrapping, typed `ApiError` codes, timeout, network errors
+- [x] Dashboard: welcome, real statistics (total / completed / in progress from list totals;
+      recorded time shown as unavailable), recent meetings, loading/empty/error states
+- [x] Meetings: server-side debounced search, status filter (incl. "In progress" group), five sort
+      orders, pagination; URL-persisted state; create / edit / delete
+- [x] Meeting details: metadata, intentional "workspace ready" state, future tabs disabled,
+      not-found for missing/foreign/malformed ids
+- [x] Settings: profile (name), appearance, password change (backend supports it), account, system status
+- [x] Upload page: intentional "coming soon" state (uploads are Phase 3)
+- [x] 64 Vitest unit/component tests; 16 Playwright E2E tests against the real API (incl. token
+      refresh, cross-user access, desktop/tablet/mobile overflow checks); ESLint + tsc + build clean
+
+Known limitations:
+- Signed-in pages render on the client (the session cookie belongs to the API origin), so
+  there is a brief loader on hard reloads.
+- On a fresh visit without a session, the session probe logs a 401 in the browser console.
+- Total recording duration needs an aggregate endpoint; added with processing (Phase 3).
+- Upload UI arrives with the upload endpoint in Phase 3.
 
 ## Phase 3 — Transcription engine
 ffprobe/ffmpeg validation & extraction, normalization, WhisperX + pyannote worker

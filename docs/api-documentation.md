@@ -209,6 +209,24 @@ characters of the executive summary) for dashboard cards.
 **`MeetingStatus`**: `pending, uploading, queued, processing, transcribing, aligning, diarizing,
 summarizing, completed, failed, cancelled`.
 
+## Frontend integration
+
+The web app calls the API only through `frontend/services/api-client.ts`:
+
+| Frontend service | Endpoints |
+|---|---|
+| `auth-service.ts` | `POST /auth/register`, `/auth/login`, `/auth/refresh`, `/auth/logout`; `GET /auth/me` |
+| `user-service.ts` | `GET`/`PATCH /users/me`, `POST /users/me/password` |
+| `meeting-service.ts` | `GET /meetings`, `POST /meetings`, `GET`/`PATCH`/`DELETE /meetings/{id}` |
+| `health.ts` | `GET /health` (Settings → System) |
+
+- Every request uses `credentials: "include"` (the refresh cookie) and a 15 s timeout.
+- `ACCESS_TOKEN_EXPIRED` triggers one shared refresh and a retry; other 401s are surfaced.
+- 422 `details` with `loc: ["body", <field>]` are shown next to the matching form field.
+- Dashboard counts use list totals: `GET /meetings?page_size=1[&status=…]` (no aggregate
+  endpoint). "In progress" = `uploading, queued, processing, transcribing, aligning, diarizing,
+  summarizing`, sent as repeated `status` parameters.
+
 ## Coming in later phases
 
 Upload (`/meetings/{id}/upload`, Phase 2), processing (`/process`, `/status`, `/retry`, `/cancel`,

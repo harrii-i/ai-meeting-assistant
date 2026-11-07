@@ -56,8 +56,9 @@ npm install
 npm run dev -- -p 3000
 ```
 
-Open http://localhost:3000 — the **System status** card should show the API as
-Healthy and both PostgreSQL and Redis as Connected.
+Open http://localhost:3000 — you are sent to **Sign in**. Create an account on
+**Register**; you land on the dashboard. **Settings → System** shows the API as Healthy
+and PostgreSQL and Redis as Connected.
 
 ## 2b. Docker Compose
 
@@ -100,11 +101,33 @@ cd backend
 
 # Frontend
 cd frontend
-npm run lint && npm run typecheck && npm run build
+npm run lint && npm run typecheck   # ESLint + strict tsc
+npm test                            # Vitest unit + component tests (jsdom, fetch mocked)
+npm run build                       # production build
+```
 
-# E2E (stack must be running; PW_CHANNEL=chrome uses installed Chrome, otherwise
-# run `npx playwright install chromium` once)
-BASE_URL=http://localhost:3000 PW_CHANNEL=chrome npm run test:e2e
+### End-to-end tests (Playwright)
+
+E2E tests drive a real browser against a real API and **create users and meetings**, so run
+them against a disposable database and dedicated ports (here API 8020, web 3020):
+
+```bash
+# 1. Disposable database, migrated
+createdb -h localhost -p 5433 -U postgres meeting_assistant_e2e
+cd backend
+DATABASE_URL=postgresql+asyncpg://postgres@localhost:5433/meeting_assistant_e2e .venv/bin/alembic upgrade head
+
+# 2. API for the E2E run (CORS for the E2E frontend; rate limit raised — the suite signs up many users)
+DATABASE_URL=postgresql+asyncpg://postgres@localhost:5433/meeting_assistant_e2e \
+CORS_ORIGINS=http://localhost:3020 REDIS_URL=redis://localhost:6379/14 RATE_LIMIT_AUTH_REQUESTS=10000 \
+  .venv/bin/uvicorn app.main:app --port 8020
+
+# 3. Frontend built against that API
+cd ../frontend
+NEXT_PUBLIC_API_URL=http://localhost:8020/api/v1 npm run build && npx next start -p 3020
+
+# 4. Run (PW_CHANNEL=chrome uses installed Chrome; otherwise `npx playwright install chromium` once)
+BASE_URL=http://localhost:3020 E2E_API_URL=http://localhost:8020/api/v1 PW_CHANNEL=chrome npm run test:e2e
 ```
 
 Integration tests **drop and recreate** the schema of `meeting_assistant_test` (override with
@@ -120,6 +143,12 @@ http://localhost:8000/openapi.json. Migration commands: see
 - **`SECRET_KEY must be set`** — the backend refuses to start without a ≥32-char key.
 - **Health shows `database: error`** — check `DATABASE_URL` and that Postgres is
   listening (`pg_isready -h localhost -p 5433`).
-- **Browser shows "API unreachable"** — `NEXT_PUBLIC_API_URL` is baked in at build
+- **"Can't reach MeetScribe" / "API unreachable"** — `NEXT_PUBLIC_API_URL` is baked in at build
   time; rebuild/restart the frontend after changing it, and make sure the frontend
-  origin is listed in `CORS_ORIGINS`.
+  origin is listed in `CORS_ORIGINS` (exact scheme, host and port).
+- **Signed out on every reload** — the refresh cookie isn't reaching the API. Frontend and API
+  must be *same-site* (e.g. `localhost:3000` + `localhost:8000`, or `app.example.com` +
+  `api.example.com`); for cross-site deployments set `REFRESH_COOKIE_SAMESITE=none` and
+  `REFRESH_COOKIE_SECURE=true` (HTTPS). Mixing `localhost` and `127.0.0.1` makes them cross-site.
+- **`429 Too many attempts`** while testing — auth endpoints are rate limited per IP
+  (`RATE_LIMIT_AUTH_REQUESTS`, default 10/min).

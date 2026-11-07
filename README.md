@@ -35,7 +35,7 @@ cp .env.example .env               # set SECRET_KEY
 infrastructure/scripts/dev-postgres.sh start
 cd backend && python3 -m venv .venv && .venv/bin/pip install -r requirements-dev.txt
 .venv/bin/uvicorn app.main:app --reload
-cd ../frontend && npm install && npm run dev
+cd ../frontend && npm install && npm run dev   # http://localhost:3000 → register
 ```
 
 Or: `docker compose up --build`.
@@ -50,6 +50,16 @@ Or: `docker compose up --build`.
 - API docs at http://localhost:8000/docs, `/redoc`, `/openapi.json`.
 - Schema managed only by Alembic: `cd backend && .venv/bin/alembic upgrade head`.
 - Tests: `cd backend && .venv/bin/pytest` (unit + integration against real Postgres and Redis).
+
+## Frontend at a glance (Phase 2)
+
+- Sign up, sign in, sign out; sessions persist across reloads (HttpOnly refresh cookie,
+  in-memory access token, automatic refresh).
+- Dashboard with real statistics and recent meetings; meetings list with server-side search,
+  status filter, sorting and pagination; meeting details; create / edit / delete.
+- Settings: profile, password, light/dark/system theme, system status.
+- Responsive from phone to desktop. Tests: `cd frontend && npm test` (Vitest) and
+  `npm run test:e2e` (Playwright, see the setup guide).
 
 ## Documentation
 

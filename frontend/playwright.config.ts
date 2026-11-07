@@ -1,9 +1,12 @@
 import { defineConfig, devices } from "@playwright/test";
 
 /**
- * E2E tests run against an already-running stack (API + frontend).
- * BASE_URL defaults to the local dev port. Set PW_CHANNEL=chrome to use an
- * installed Google Chrome instead of Playwright's bundled Chromium.
+ * E2E tests run against an already-running stack (API + frontend) and create real
+ * users and meetings — point them at a disposable database, never production.
+ *
+ * BASE_URL: the frontend (default http://localhost:3010).
+ * E2E_API_URL: the API that frontend was built against (default http://localhost:8020/api/v1).
+ * PW_CHANNEL=chrome uses an installed Google Chrome instead of Playwright's bundled Chromium.
  */
 export default defineConfig({
   testDir: "./e2e",

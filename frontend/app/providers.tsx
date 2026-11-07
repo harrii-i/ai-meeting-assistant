@@ -1,17 +1,22 @@
 "use client";
 
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { useState, type ReactNode } from "react";
+import type { ReactNode } from "react";
+
+import { Toaster } from "@/components/ui/sonner";
+import { TooltipProvider } from "@/components/ui/tooltip";
+import { AuthProvider } from "@/providers/auth-provider";
+import { QueryProvider } from "@/providers/query-provider";
+import { ThemeProvider } from "@/providers/theme-provider";
 
 export function Providers({ children }: { children: ReactNode }) {
-  // One client per browser session; useState keeps it stable across renders.
-  const [queryClient] = useState(
-    () =>
-      new QueryClient({
-        defaultOptions: {
-          queries: { staleTime: 30_000, refetchOnWindowFocus: false },
-        },
-      }),
+  return (
+    <ThemeProvider>
+      <QueryProvider>
+        <AuthProvider>
+          <TooltipProvider>{children}</TooltipProvider>
+        </AuthProvider>
+        <Toaster position="top-right" richColors closeButton />
+      </QueryProvider>
+    </ThemeProvider>
   );
-  return <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>;
 }
