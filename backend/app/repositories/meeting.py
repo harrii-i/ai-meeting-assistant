@@ -6,7 +6,7 @@ from sqlalchemy import Select, delete, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models import ActionItem, Meeting, MeetingSummary, Speaker
-from app.schemas.meeting import MeetingListParams, MeetingSort
+from app.schemas.meeting import MeetingListParams, MeetingSortField, SortOrder
 
 SUMMARY_PREVIEW_CHARS = 280
 
@@ -36,8 +36,8 @@ class MeetingRepository:
 
     def _filtered(self, user_id: uuid.UUID, params: MeetingListParams) -> Select[tuple[Meeting]]:
         stmt = select(Meeting).where(Meeting.user_id == user_id)
-        if params.q:
-            pattern = f"%{_escape_like(params.q)}%"
+        if params.search:
+            pattern = f"%{_escape_like(params.search)}%"
             stmt = stmt.where(
                 or_(Meeting.title.ilike(pattern, escape="\\"), Meeting.description.ilike(pattern, escape="\\"))
             )
@@ -62,14 +62,16 @@ class MeetingRepository:
         )
         preview = func.left(MeetingSummary.executive_summary, SUMMARY_PREVIEW_CHARS)
 
-        order: tuple[Any, ...]
-        match params.sort:
-            case MeetingSort.OLDEST:
-                order = (Meeting.created_at.asc(), Meeting.id.asc())
-            case MeetingSort.TITLE:
-                order = (func.lower(Meeting.title).asc(), Meeting.created_at.desc())
-            case _:
-                order = (Meeting.created_at.desc(), Meeting.id.desc())
+        column: Any = {
+            MeetingSortField.CREATED_AT: Meeting.created_at,
+            MeetingSortField.UPDATED_AT: Meeting.updated_at,
+            MeetingSortField.TITLE: func.lower(Meeting.title),
+        }[params.sort_by]
+        # Meeting.id is a deterministic tie-breaker so pages never overlap or skip rows.
+        if params.sort_order is SortOrder.ASC:
+            order = (column.asc(), Meeting.id.asc())
+        else:
+            order = (column.desc(), Meeting.id.desc())
 
         stmt = (
             base.add_columns(speaker_count, action_item_count, preview)

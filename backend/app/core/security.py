@@ -1,5 +1,15 @@
-"""Password hashing and token primitives."""
+"""Password hashing and token primitives.
 
+Passwords are hashed with **Argon2id** (argon2-cffi, RFC 9106 low-memory profile).
+Hashes created by the earlier bcrypt implementation are still *verified* so
+existing accounts keep working; they are transparently upgraded to Argon2id on
+the next successful login (see ``password_needs_rehash``).
+
+Hashing is CPU- and memory-bound, so async code must use the ``*_async``
+variants, which run in a worker thread instead of blocking the event loop.
+"""
+
+import asyncio
 import hashlib
 import secrets
 import uuid
@@ -8,24 +18,46 @@ from typing import Any
 
 import bcrypt
 import jwt
+from argon2 import PasswordHasher
+from argon2.exceptions import InvalidHashError, VerificationError, VerifyMismatchError
 
 from app.core.config import get_settings
 
-# bcrypt only considers the first 72 bytes of input; we reject longer
-# passwords at the schema layer rather than silently truncating.
-BCRYPT_MAX_BYTES = 72
+# Upper bound on password length: Argon2 has no input limit, but unbounded input
+# is a cheap way to make the server do expensive work.
+MAX_PASSWORD_LENGTH = 128
+MIN_PASSWORD_LENGTH = 8
+
+_hasher = PasswordHasher()  # Argon2id; parameters are encoded in each hash
+_BCRYPT_PREFIXES = ("$2a$", "$2b$", "$2y$")
 
 
 def hash_password(password: str) -> str:
-    raw = password.encode("utf-8")
-    if len(raw) > BCRYPT_MAX_BYTES:
-        raise ValueError("Password exceeds 72 bytes")
-    return bcrypt.hashpw(raw, bcrypt.gensalt(rounds=12)).decode("ascii")
+    return _hasher.hash(password)
 
 
 def verify_password(password: str, password_hash: str) -> bool:
+    if password_hash.startswith(_BCRYPT_PREFIXES):
+        return _verify_legacy_bcrypt(password, password_hash)
+    try:
+        return _hasher.verify(password_hash, password)
+    except (VerifyMismatchError, VerificationError, InvalidHashError):
+        return False
+
+
+def password_needs_rehash(password_hash: str) -> bool:
+    """True for legacy bcrypt hashes and Argon2 hashes made with weaker parameters."""
+    if password_hash.startswith(_BCRYPT_PREFIXES):
+        return True
+    try:
+        return _hasher.check_needs_rehash(password_hash)
+    except InvalidHashError:
+        return True
+
+
+def _verify_legacy_bcrypt(password: str, password_hash: str) -> bool:
     raw = password.encode("utf-8")
-    if len(raw) > BCRYPT_MAX_BYTES:
+    if len(raw) > 72:  # bcrypt ignores bytes past 72; never accept a truncated match
         return False
     try:
         return bcrypt.checkpw(raw, password_hash.encode("ascii"))
@@ -33,12 +65,24 @@ def verify_password(password: str, password_hash: str) -> bool:
         return False
 
 
+async def hash_password_async(password: str) -> str:
+    return await asyncio.to_thread(hash_password, password)
+
+
+async def verify_password_async(password: str, password_hash: str) -> bool:
+    return await asyncio.to_thread(verify_password, password, password_hash)
+
+
 # A valid hash used to keep login timing constant when the user does not exist.
-DUMMY_PASSWORD_HASH = bcrypt.hashpw(b"timing-equaliser", bcrypt.gensalt(rounds=12)).decode("ascii")
+DUMMY_PASSWORD_HASH = hash_password("timing-equaliser-not-a-real-password")
 
 
 class TokenError(Exception):
-    """Raised when an access token is missing, malformed, expired or of the wrong type."""
+    """Raised when an access token is missing, malformed, of the wrong type or expired."""
+
+
+class TokenExpiredError(TokenError):
+    """The token was valid but has expired — clients should refresh."""
 
 
 def create_access_token(user_id: uuid.UUID, *, extra_claims: dict[str, Any] | None = None) -> tuple[str, int]:
@@ -69,6 +113,8 @@ def decode_access_token(token: str) -> uuid.UUID:
             algorithms=[settings.jwt_algorithm],
             options={"require": ["exp", "iat", "sub", "type"]},
         )
+    except jwt.ExpiredSignatureError as exc:
+        raise TokenExpiredError("Token expired") from exc
     except jwt.PyJWTError as exc:
         raise TokenError(str(exc)) from exc
     if payload.get("type") != "access":

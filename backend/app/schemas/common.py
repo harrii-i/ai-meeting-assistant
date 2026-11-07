@@ -1,5 +1,5 @@
 import math
-from typing import Annotated, Generic, TypeVar
+from typing import Annotated, Any, Generic, Literal, TypeVar
 
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints
 
@@ -13,9 +13,75 @@ class ORMModel(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
 
+class RequestModel(BaseModel):
+    """Base for request bodies: unknown fields are rejected (422), never silently ignored.
+
+    This is what stops clients from setting protected fields such as ``status``,
+    ``is_active`` or storage paths by adding them to a payload.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+
+# ---------------------------------------------------------------------------
+# Response envelope
+# ---------------------------------------------------------------------------
+
+
+class ApiResponse(BaseModel, Generic[T]):
+    """Envelope for every successful JSON response (except ``/health``)."""
+
+    success: Literal[True] = True
+    data: T
+    message: str | None = None
+
+
+class MessageResponse(BaseModel):
+    """Envelope for successful operations that return no resource."""
+
+    success: Literal[True] = True
+    data: None = None
+    message: str
+
+
+def ok(data: T, message: str | None = None) -> ApiResponse[T]:
+    return ApiResponse[T](data=data, message=message)
+
+
+class ErrorDetail(BaseModel):
+    code: str = Field(examples=["MEETING_NOT_FOUND"])
+    message: str = Field(examples=["Meeting not found"])
+    details: Any = None
+    request_id: str | None = None
+
+
+class ErrorResponse(BaseModel):
+    success: Literal[False] = False
+    error: ErrorDetail
+
+
+def error_responses(*status_codes: int) -> dict[int | str, dict[str, Any]]:
+    """OpenAPI ``responses=`` entries documenting the standard error body."""
+    descriptions = {
+        400: "Invalid request",
+        401: "Missing, invalid or expired access token",
+        403: "Account inactive or operation not permitted",
+        404: "Resource not found (or not owned by the caller)",
+        409: "Conflict with the current state of the resource",
+        422: "Request validation failed",
+        429: "Rate limit exceeded",
+    }
+    return {code: {"model": ErrorResponse, "description": descriptions.get(code, "Error")} for code in status_codes}
+
+
+# ---------------------------------------------------------------------------
+# Pagination
+# ---------------------------------------------------------------------------
+
+
 class PageParams(BaseModel):
-    page: int = Field(1, ge=1)
-    page_size: int = Field(20, ge=1, le=100)
+    page: int = Field(1, ge=1, description="1-based page number")
+    page_size: int = Field(20, ge=1, le=100, description="Items per page (1-100)")
 
     @property
     def offset(self) -> int:

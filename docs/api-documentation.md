@@ -1,32 +1,79 @@
 # API Documentation
 
-Base path: `/api/v1`. Interactive docs: `/docs` (Swagger UI) and `/redoc`; schema at `/api/v1/openapi.json`.
+Base path: `/api/v1`. Interactive docs: **`/docs`** (Swagger UI) and **`/redoc`**; schema at
+**`/openapi.json`**. The OpenAPI schema is generated from the code, so it is the authoritative
+reference; this page summarizes conventions and behavior.
 
 ## Conventions
 
-**Authentication.** `Authorization: Bearer <access_token>`. Access tokens are JWTs (HS256, 15 min
-by default). Refresh tokens are opaque, rotate on every use, and are delivered as an **httpOnly
-cookie** scoped to `/api/v1/auth` (non-browser clients may send `{"refresh_token": "..."}` instead).
+### Authentication
 
-**Errors.** Every error uses one shape:
+`Authorization: Bearer <access_token>` on every protected endpoint.
+
+- **Access token**: JWT (HS256), 15 minutes by default (`ACCESS_TOKEN_EXPIRE_MINUTES`). Claims:
+  `sub` (user id), `type: "access"`, `iat`, `exp`, `jti`.
+- **Refresh token**: opaque random string (only its SHA-256 hash is stored), 14 days by default,
+  **rotated on every use**. Delivered as an `HttpOnly` cookie `refresh_token`, `Path=/api/v1/auth`,
+  `SameSite=Lax`, `Secure` when `REFRESH_COOKIE_SECURE=true` (required in production).
+  Non-browser clients may instead send `{"refresh_token": "..."}` in the body of `/auth/refresh`
+  and `/auth/logout`.
+
+### Response envelope
+
+Successful JSON responses:
 
 ```json
-{"error": {"code": "not_found", "message": "Meeting not found", "details": null, "request_id": "9f2c…"}}
+{
+  "success": true,
+  "data": { "id": "0b6f…", "title": "Product Planning Meeting" },
+  "message": "Meeting created successfully"
+}
 ```
 
-| Status | `code` |
+`message` is `null` when there is nothing to say (e.g. plain reads). `DELETE` returns **204 with no
+body**. `/health` is **not** wrapped (it is an infrastructure probe).
+
+Errors:
+
+```json
+{
+  "success": false,
+  "error": {
+    "code": "MEETING_NOT_FOUND",
+    "message": "Meeting not found",
+    "details": null,
+    "request_id": "9f2c…"
+  }
+}
+```
+
+Clients should branch on `code` (stable, `UPPER_SNAKE_CASE`), never on `message`. Internal
+exception details are never returned. Every response carries `X-Request-ID` (echoed if the client
+sent a valid one) so errors can be matched to server logs.
+
+| Status | Codes |
 |---|---|
-| 401 | `unauthorized` (with `WWW-Authenticate: Bearer`) |
-| 404 | `not_found` — also returned for resources owned by another user |
-| 409 | `conflict` |
-| 422 | `validation_error` — `details` is a list of `{loc, message, type}` |
-| 429 | `rate_limited` — with `Retry-After` header |
-| 500 | `internal_error` |
+| 400 | `BAD_REQUEST`, `INVALID_CURRENT_PASSWORD`, `PASSWORD_UNCHANGED` |
+| 401 | `NOT_AUTHENTICATED`, `INVALID_ACCESS_TOKEN`, `ACCESS_TOKEN_EXPIRED`, `ACCOUNT_UNAVAILABLE`, `INVALID_CREDENTIALS`, `REFRESH_TOKEN_MISSING`, `INVALID_REFRESH_TOKEN`, `REFRESH_TOKEN_REVOKED`, `REFRESH_TOKEN_EXPIRED` — all with `WWW-Authenticate: Bearer` |
+| 403 | `ACCOUNT_INACTIVE` |
+| 404 | `NOT_FOUND` (unknown route), `MEETING_NOT_FOUND` — also for meetings owned by another user |
+| 405 | `METHOD_NOT_ALLOWED` |
+| 409 | `EMAIL_ALREADY_REGISTERED`, `MEETING_PROCESSING` |
+| 422 | `VALIDATION_ERROR` — `details` is a list of `{loc, message, type}`; submitted values are never echoed |
+| 429 | `RATE_LIMITED` — with `Retry-After` header and `details.retry_after` |
+| 500 | `INTERNAL_SERVER_ERROR` |
 
-Every response carries `X-Request-ID` (echoed if the client sent a valid one).
+**Unknown fields are rejected.** Request bodies (and the meeting list's query string) reject
+unrecognized fields with 422. This is how protected fields (`status`, `is_active`, storage paths,
+`user_id`, …) are kept out of client control.
 
-**Pagination.** `?page=1&page_size=20` (max 100) →
-`{"items": [...], "total": 42, "page": 1, "page_size": 20, "pages": 3}`.
+### Pagination
+
+`?page=1&page_size=20` (`page` ≥ 1, `page_size` 1–100). Paginated `data`:
+
+```json
+{ "items": [ ... ], "total": 42, "page": 1, "page_size": 20, "pages": 3 }
+```
 
 ## Health
 
@@ -34,49 +81,135 @@ Every response carries `X-Request-ID` (echoed if the client sent a valid one).
 |---|---|---|
 | GET | `/health` (also `/api/v1/health`) | 200 when PostgreSQL and Redis respond; 503 with per-dependency status otherwise |
 
-## Auth
+## Auth — `/api/v1/auth`
 
-Register, login and refresh are rate limited per client IP (default 10 requests / 60 s).
+`register`, `login`, `refresh` (and `POST /users/me/password`) are rate limited per client IP
+(default 10 requests / 60 s).
 
-| Method | Path | Body | Response |
+| Method | Path | Auth | Body | Success |
+|---|---|---|---|---|
+| POST | `/auth/register` | — | `{email, password, full_name}` | 201 `AuthSession` + refresh cookie |
+| POST | `/auth/login` | — | `{email, password}` | 200 `AuthSession` + refresh cookie |
+| POST | `/auth/refresh` | refresh cookie (or body) | `{refresh_token?}` | 200 `AuthSession` + **rotated** cookie |
+| POST | `/auth/logout` | refresh cookie (or body) | `{refresh_token?}` | 200 message; revokes the token, clears the cookie (idempotent) |
+| GET | `/auth/me` | Bearer | — | 200 `UserRead` |
+
+```json
+// AuthSession (inside "data")
+{
+  "access_token": "eyJhbGciOi…",
+  "token_type": "bearer",
+  "expires_in": 900,
+  "user": { "id": "…", "email": "user@example.com", "full_name": "Example User",
+            "is_active": true, "created_at": "…", "updated_at": "…" }
+}
+```
+
+**Example — register**
+
+```http
+POST /api/v1/auth/register
+Content-Type: application/json
+
+{"email": "user@example.com", "password": "SecurePassword123!", "full_name": "Example User"}
+```
+
+**Rules**
+
+- Emails are trimmed and lower-cased before storage and lookup (case-insensitive uniqueness).
+- Passwords: 8–128 characters, at least one letter and one digit, no leading/trailing whitespace.
+  Hashed with **Argon2id**.
+- Login returns the same `401 INVALID_CREDENTIALS` for an unknown email, a wrong password and a
+  deactivated account, and always performs a hash verification, so neither the body nor the
+  timing reveals whether an account exists.
+- Registration does reveal an existing email (`409 EMAIL_ALREADY_REGISTERED`); this is inherent
+  to sign-up and is mitigated by rate limiting.
+
+**Refresh-token reuse.** Presenting a token that was already *rotated* returns 401. If it was
+rotated more than 10 seconds earlier, this is treated as theft and **all** of the user's sessions
+are revoked. Within 10 seconds it is treated as a benign race between tabs. Tokens revoked by
+logout or a password change are simply rejected (no mass revocation).
+
+**Logout** revokes only that session's refresh token. Access tokens are stateless and remain
+valid until they expire (≤ 15 min); clients must discard them.
+
+## Users — `/api/v1/users`
+
+| Method | Path | Body | Success |
 |---|---|---|---|
-| POST | `/auth/register` | `{email, password, full_name}` | 201 `AuthResponse` + refresh cookie |
-| POST | `/auth/login` | `{email, password}` | 200 `AuthResponse` + refresh cookie |
-| POST | `/auth/refresh` | cookie (or `{refresh_token}`) | 200 `AuthResponse` + **rotated** cookie |
-| POST | `/auth/logout` | cookie (or `{refresh_token}`) | 204, revokes token and clears cookie (idempotent) |
-| GET | `/auth/me` | — | 200 `UserRead` |
+| GET | `/users/me` | — | 200 `UserRead` |
+| PATCH | `/users/me` | `{full_name?}` | 200 `UserRead` |
+| POST | `/users/me/password` | `{current_password, new_password}` | 200 `AuthSession` + new refresh cookie |
 
-`AuthResponse = {access_token, token_type: "bearer", expires_in, user: {id, email, full_name, created_at}}`
+- `PATCH /users/me` accepts only editable profile fields. Sending `id`, `email`, `is_active`,
+  `password`, `password_hash`, … returns `422 VALIDATION_ERROR`. Email changes are not supported
+  yet (they need an email-verification flow).
+- `POST /users/me/password` verifies the current password, stores the new hash, **revokes every
+  refresh token of the user** (signing out other devices) and returns a fresh session for the caller.
 
-Password rules: 8+ characters, at most 72 bytes (bcrypt limit — rejected, never truncated), at least
-one letter and one digit, no leading/trailing whitespace. Emails are case-insensitive.
+## Meetings — `/api/v1/meetings`
 
-Refresh-token reuse: presenting an already-rotated token returns 401. If it was rotated more than
-10 seconds earlier this is treated as theft and **all** of the user's sessions are revoked; within
-10 seconds it's treated as a benign race between tabs.
+All endpoints require a Bearer token and only ever touch the caller's meetings. Another user's
+meeting yields **`404 MEETING_NOT_FOUND`**, identical to a non-existent id. A malformed UUID in the
+path yields `422`.
 
-## Meetings
-
-All endpoints require authentication and only ever touch the caller's meetings.
-
-| Method | Path | Description |
+| Method | Path | Success |
 |---|---|---|
-| POST | `/meetings` | Create. `{title, description?, language?, expected_speakers?}` → 201 `MeetingRead` (`status: "pending"`) |
-| GET | `/meetings` | List. Query: `page`, `page_size`, `q` (title/description, case-insensitive), `status` (repeatable), `sort` = `newest` \| `oldest` \| `title` → `Page[MeetingListItem]` |
-| GET | `/meetings/{id}` | `MeetingRead` |
-| PATCH | `/meetings/{id}` | Partial update of `title`, `description`, `language`, `expected_speakers`. `null` clears optional fields. Changing `language`/`expected_speakers` while processing → 409 |
-| DELETE | `/meetings/{id}` | 204. Hard-deletes the meeting, all dependent rows, and its stored files |
+| POST | `/meetings` | 201 `MeetingRead` (`status: "pending"`) |
+| GET | `/meetings` | 200 `Page[MeetingListItem]` |
+| GET | `/meetings/{meeting_id}` | 200 `MeetingRead` |
+| PATCH | `/meetings/{meeting_id}` | 200 `MeetingRead` |
+| DELETE | `/meetings/{meeting_id}` | 204, no body |
 
-`language` is an ISO 639 code (`en`, `pt-BR`); omit it for automatic detection. `expected_speakers` is 1–20.
+**Create**
 
-`MeetingRead` fields: `id, title, description, original_filename, file_size, duration, language,
+```http
+POST /api/v1/meetings
+Authorization: Bearer <token>
+Content-Type: application/json
+
+{"title": "Product Planning Meeting", "description": "Discussion about upcoming product releases", "language": "auto"}
+```
+
+- `title`: 1–255 characters (trimmed). `description`: ≤ 5000 characters.
+- `language`: ISO 639 code (`en`, `pt-BR`, `yue`); `"auto"`, `""` or omitted = auto-detect
+  (stored as `requested_language: null`).
+- `expected_speakers` (optional): 1–20, a hint for diarization.
+
+**List** — `GET /api/v1/meetings?page=1&page_size=10&status=completed&search=planning`
+
+| Parameter | Default | Values |
+|---|---|---|
+| `page` | 1 | ≥ 1 |
+| `page_size` | 20 | 1–100 |
+| `search` | — | case-insensitive substring of title **or** description; `%` and `_` match literally |
+| `status` | — | any `MeetingStatus`; repeat to match several (`?status=queued&status=processing`) |
+| `sort_by` | `created_at` | `created_at`, `updated_at`, `title` (case-insensitive) |
+| `sort_order` | `desc` | `asc`, `desc` |
+
+Results are ordered with the meeting id as a tie-breaker, so pages never overlap.
+
+**Update** — partial: only fields present are changed; `null` clears optional fields. Editable:
+`title`, `description`, `language`, `expected_speakers`. `status`, file metadata, storage paths
+and timestamps are system-managed and rejected (422). Changing `language`/`expected_speakers`
+while the recording is in the pipeline returns `409 MEETING_PROCESSING`.
+
+**Delete** — hard-deletes the meeting and every dependent row (transcript, speakers, summary,
+action items, chat, processing jobs), then removes the meeting's stored files. If the inline file
+cleanup fails, it is handed to a retrying background task (`storage.delete_prefix`); the API still
+returns 204 because the meeting is already gone and its files are unreachable.
+
+**`MeetingRead`**: `id, title, description, original_filename, file_size, duration, language,
 requested_language, expected_speakers, status, processing_error, has_recording, created_at,
-updated_at, completed_at`. Storage paths and owner IDs are never exposed.
+updated_at, completed_at`. Storage paths and the owner id are never exposed.
 
-`MeetingListItem` adds `speaker_count`, `action_item_count` and `summary_preview` (first 280
+**`MeetingListItem`** adds `speaker_count`, `action_item_count` and `summary_preview` (first 280
 characters of the executive summary) for dashboard cards.
+
+**`MeetingStatus`**: `pending, uploading, queued, processing, transcribing, aligning, diarizing,
+summarizing, completed, failed, cancelled`.
 
 ## Coming in later phases
 
-Upload (`/meetings/{id}/upload`), processing (`/process`, `/status`, `/retry`, `/cancel`, SSE stream),
-transcripts, speakers, summaries, action items, chat and export.
+Upload (`/meetings/{id}/upload`, Phase 2), processing (`/process`, `/status`, `/retry`, `/cancel`,
+SSE stream), transcripts, speakers, summaries, action items, chat and export.

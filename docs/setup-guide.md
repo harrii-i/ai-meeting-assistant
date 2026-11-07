@@ -94,7 +94,9 @@ cd backend && .venv/bin/python -c "from app.workers.tasks.system import ping; pr
 cd backend
 .venv/bin/ruff check . && .venv/bin/ruff format --check .
 .venv/bin/mypy app tests
-.venv/bin/pytest
+.venv/bin/pytest                    # everything (unit + integration)
+.venv/bin/pytest tests/unit         # fast, no services needed
+.venv/bin/pytest tests/integration  # real Postgres (meeting_assistant_test) + Redis db 15
 
 # Frontend
 cd frontend
@@ -104,6 +106,14 @@ npm run lint && npm run typecheck && npm run build
 # run `npx playwright install chromium` once)
 BASE_URL=http://localhost:3000 PW_CHANNEL=chrome npm run test:e2e
 ```
+
+Integration tests **drop and recreate** the schema of `meeting_assistant_test` (override with
+`TEST_DATABASE_URL`); the suite refuses to run against a database whose name doesn't end in
+`_test`, so the development database is never touched.
+
+API docs while the backend runs: http://localhost:8000/docs, http://localhost:8000/redoc,
+http://localhost:8000/openapi.json. Migration commands: see
+[database-schema.md](database-schema.md#migrations).
 
 ## Troubleshooting
 

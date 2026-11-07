@@ -30,8 +30,9 @@ async def test_health_returns_503_when_a_dependency_fails(client: AsyncClient) -
 async def test_unknown_route_uses_structured_error(client: AsyncClient) -> None:
     resp = await client.get("/does-not-exist", headers={"X-Request-ID": "abc-123"})
     assert resp.status_code == 404
+    assert resp.json()["success"] is False
     assert resp.json()["error"] == {
-        "code": "not_found",
+        "code": "NOT_FOUND",
         "message": "Not Found",
         "details": None,
         "request_id": "abc-123",

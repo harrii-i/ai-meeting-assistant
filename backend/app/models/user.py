@@ -1,10 +1,14 @@
 import uuid
 from datetime import datetime
+from typing import TYPE_CHECKING
 
 from sqlalchemy import CheckConstraint, ForeignKey, String, true
-from sqlalchemy.orm import Mapped, mapped_column
+from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.models.base import Base, CreatedAtMixin, TimestampMixin, UUIDPrimaryKeyMixin
+
+if TYPE_CHECKING:
+    from app.models.meeting import Meeting
 
 
 class User(UUIDPrimaryKeyMixin, TimestampMixin, Base):
@@ -16,6 +20,16 @@ class User(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     full_name: Mapped[str] = mapped_column(String(200))
     # Added: allows disabling an account without deleting its data.
     is_active: Mapped[bool] = mapped_column(default=True, server_default=true())
+
+    # Deletion policy: deleting a user removes their meetings (and, through the
+    # meetings, every transcript/summary/chat row) via ON DELETE CASCADE in the
+    # database. passive_deletes lets PostgreSQL do it instead of loading rows.
+    # Stored files are NOT covered by the cascade — account deletion must go
+    # through a service that removes each meeting's storage prefix first.
+    # lazy="raise": async code must load relationships explicitly (selectinload).
+    meetings: Mapped[list["Meeting"]] = relationship(
+        back_populates="user", passive_deletes=True, lazy="raise", order_by="Meeting.created_at"
+    )
 
 
 class RefreshToken(UUIDPrimaryKeyMixin, CreatedAtMixin, Base):

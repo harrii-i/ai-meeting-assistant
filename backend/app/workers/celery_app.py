@@ -15,7 +15,7 @@ celery_app = Celery(
     "meeting_assistant",
     broker=settings.broker_url,
     backend=settings.result_backend,
-    include=["app.workers.tasks.system"],
+    include=["app.workers.tasks.system", "app.workers.tasks.storage"],
 )
 
 celery_app.conf.update(

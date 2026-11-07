@@ -1,5 +1,6 @@
 """Meeting management. Every operation is scoped to the requesting user."""
 
+import asyncio
 import logging
 import uuid
 
@@ -12,6 +13,7 @@ from app.models.enums import MeetingStatus
 from app.repositories.meeting import MeetingRepository
 from app.schemas.common import Page
 from app.schemas.meeting import MeetingCreate, MeetingListItem, MeetingListParams, MeetingRead, MeetingUpdate
+from app.workers.tasks.storage import delete_prefix as delete_prefix_task
 
 logger = logging.getLogger(__name__)
 
@@ -53,7 +55,7 @@ class MeetingService:
         meeting = await self.meetings.get_for_user(meeting_id, user.id, for_update=for_update)
         if meeting is None:
             # Same response whether it doesn't exist or belongs to someone else.
-            raise NotFoundError("Meeting not found")
+            raise NotFoundError("Meeting not found", code="MEETING_NOT_FOUND")
         return meeting
 
     async def list(self, user: User, params: MeetingListParams) -> Page[MeetingListItem]:
@@ -73,7 +75,10 @@ class MeetingService:
         meeting = await self.get(user, meeting_id, for_update=True)
         changes = data.model_dump(exclude_unset=True)
         if PROCESSING_INPUT_FIELDS & changes.keys() and meeting.status in ACTIVE_STATUSES:
-            raise ConflictError("Language and speaker count can't be changed while the recording is being processed")
+            raise ConflictError(
+                "Language and speaker count can't be changed while the recording is being processed",
+                code="MEETING_PROCESSING",
+            )
 
         if "title" in changes:
             meeting.title = changes["title"]
@@ -87,11 +92,14 @@ class MeetingService:
         return meeting
 
     async def delete(self, user: User, meeting_id: uuid.UUID) -> None:
-        """Hard delete: database rows (cascading) then all stored files for the meeting.
+        """Hard delete: database rows (cascading) first, then the meeting's stored files.
 
-        Files are removed after the commit so a failed transaction never leaves a
-        meeting pointing at deleted recordings. If file removal fails the error is
-        logged with the prefix so it can be cleaned up; the meeting is already gone.
+        Files are removed only after the commit, so a failed transaction never
+        leaves a meeting pointing at deleted recordings. If inline file removal
+        fails, the cleanup is handed to a retrying background task; if even that
+        can't be enqueued, the storage prefix is logged at ERROR for manual cleanup.
+        Storage keys are namespaced by meeting id, so leftover files are never
+        reachable through the API once the row is gone.
         """
         meeting = await self.get(user, meeting_id, for_update=True)
         await self.meetings.delete(meeting)
@@ -100,6 +108,17 @@ class MeetingService:
         try:
             removed = await self.storage.delete_prefix(prefix)
         except (StorageError, OSError):
-            logger.exception("Failed to delete stored files for meeting", extra={"storage_prefix": prefix})
+            logger.warning("Inline storage cleanup failed; deferring", exc_info=True, extra={"storage_prefix": prefix})
+            await self._schedule_cleanup(prefix)
         else:
             logger.info("Meeting deleted", extra={"meeting_id": str(meeting_id), "files_removed": removed})
+
+    @staticmethod
+    async def _schedule_cleanup(prefix: str) -> None:
+        try:
+            # retry=False: never block the request on an unreachable broker.
+            await asyncio.to_thread(delete_prefix_task.apply_async, args=(prefix,), retry=False)
+        except Exception:
+            logger.exception(
+                "Could not schedule storage cleanup; manual cleanup required", extra={"storage_prefix": prefix}
+            )

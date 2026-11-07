@@ -50,7 +50,7 @@ export async function apiRequest<T>(path: string, options: RequestOptions = {}):
       credentials: "include",
     });
   } catch (cause) {
-    throw new ApiError(0, "network_error", "Unable to reach the server. Check your connection.", cause);
+    throw new ApiError(0, "NETWORK_ERROR", "Unable to reach the server. Check your connection.", cause);
   }
 
   const text = await response.text();
@@ -71,5 +71,5 @@ export async function apiRequest<T>(path: string, options: RequestOptions = {}):
     const { code, message, details, request_id } = body.error;
     throw new ApiError(response.status, code, message, details, request_id, body);
   }
-  throw new ApiError(response.status, "http_error", `Request failed with status ${response.status}`, null, null, body);
+  throw new ApiError(response.status, "HTTP_ERROR", `Request failed with status ${response.status}`, null, null, body);
 }

@@ -1,13 +1,16 @@
 import uuid
 from datetime import datetime
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from sqlalchemy import BigInteger, CheckConstraint, ForeignKey, Index, Integer, SmallInteger, String, Text, text
 from sqlalchemy.dialects.postgresql import JSONB
-from sqlalchemy.orm import Mapped, mapped_column
+from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.models.base import Base, CreatedAtMixin, TimestampMixin, UUIDPrimaryKeyMixin, enum_column_type, json_default
 from app.models.enums import JobStatus, MeetingStatus, ProcessingStage
+
+if TYPE_CHECKING:
+    from app.models.user import User
 
 
 class Meeting(UUIDPrimaryKeyMixin, TimestampMixin, Base):
@@ -41,6 +44,8 @@ class Meeting(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     )
     processing_error: Mapped[str | None] = mapped_column(Text)
     completed_at: Mapped[datetime | None]
+
+    user: Mapped["User"] = relationship(back_populates="meetings", lazy="raise")
 
     @property
     def has_recording(self) -> bool:

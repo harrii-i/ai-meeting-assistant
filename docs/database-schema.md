@@ -15,6 +15,11 @@ Initial revision: `12e4b1f8f72c_initial_schema`.
 
 ## Entity relationships
 
+ORM relationships: `User.meetings` ↔ `Meeting.user` (one user owns many meetings; each meeting has
+exactly one owner via the non-null `meetings.user_id` foreign key). Both are `lazy="raise"` and
+`passive_deletes=True`: load them explicitly with `selectinload`, and let PostgreSQL perform the
+cascade. Other tables are reached through repository queries.
+
 ```text
 users ─┬─< refresh_tokens
        ├─< meetings ─┬─< processing_jobs
@@ -36,7 +41,7 @@ Columns marked **(+)** were added beyond the original specification; the reason 
 |---|---|---|
 | id | uuid PK | |
 | email | varchar(320) | unique; `CHECK (email = lower(email))` — stored normalized |
-| password_hash | varchar(255) | bcrypt (cost 12) |
+| password_hash | varchar(255) | Argon2id (`$argon2id$…`, salt and parameters embedded). Legacy bcrypt hashes are upgraded on next login. Never returned by the API |
 | full_name | varchar(200) | |
 | is_active **(+)** | bool | disable accounts without deleting data |
 | created_at, updated_at | timestamptz | |
@@ -146,8 +151,36 @@ segment references with timestamps). Indexed on `(meeting_id, created_at)`.
 Files live in the storage backend under `meetings/<meeting_id>/…`. Deleting a meeting removes
 its rows (cascade) and then everything under that prefix.
 
-## Retention
+## Retention and deletion policy
 
-- Meeting deletion is a **hard delete** of rows and files.
-- Deleting a user cascades to all of their meetings, transcripts and chat history.
+- **Meeting deletion** (API) is a **hard delete**: the row and every dependent row
+  (`processing_jobs`, `speakers`, `transcript_segments` → `transcript_words`, `meeting_summaries`,
+  `action_items`, `chat_messages`) are removed by `ON DELETE CASCADE` in one transaction, then
+  everything under `meetings/<id>/` in storage. Failed file cleanup is retried by the
+  `storage.delete_prefix` Celery task.
+- **User deletion** cascades in the database to `refresh_tokens`, `meetings` (and everything
+  above) and `chat_messages`. Stored files are *not* covered by the database cascade, so account
+  deletion (not exposed in Phase 1; use `is_active = false`) must remove each meeting's storage
+  prefix first. See [architecture.md](architecture.md#data-deletion-policy).
 - Expired/revoked refresh tokens are inert; a periodic cleanup task is planned (Phase 8).
+
+## Migrations
+
+All schema changes go through Alembic; `Base.metadata.create_all()` is never used. Alembic
+reads `DATABASE_URL` from the app settings (`.env`), and `migrations/env.py` imports
+`app.models` so autogenerate sees every table.
+
+```bash
+cd backend
+.venv/bin/alembic upgrade head                                  # apply all migrations
+.venv/bin/alembic current                                       # revision the database is at
+.venv/bin/alembic history --verbose                             # list revisions
+.venv/bin/alembic check                                         # fail if models and migrations differ
+.venv/bin/alembic revision --autogenerate -m "describe change"  # after editing models; REVIEW the file
+.venv/bin/alembic downgrade -1                                  # roll back one revision
+```
+
+The test suite builds its database with `upgrade head → downgrade base → upgrade head` and runs
+`alembic check`, so a migration that doesn't reverse cleanly or a model change without a
+migration fails CI. With Docker Compose, the one-shot `migrate` service runs `alembic upgrade head`
+before the API and workers start.

@@ -1,3 +1,4 @@
+import asyncio
 from collections.abc import AsyncIterator
 from pathlib import Path
 
@@ -59,3 +60,16 @@ async def test_missing_object(storage: LocalStorage) -> None:
         _ = [c async for c in storage.open("meetings/nope.wav")]
     with pytest.raises(ObjectNotFoundError):
         await storage.size("meetings/nope.wav")
+
+
+def test_deferred_cleanup_task_deletes_prefix() -> None:
+    """The Celery task used when inline cleanup fails (run eagerly, no broker needed)."""
+    from app.integrations.storage import get_storage
+    from app.workers.tasks.storage import delete_prefix
+
+    storage = get_storage()
+    asyncio.run(storage.save("meetings/abc/original/a.wav", _chunks(b"x")))
+    asyncio.run(storage.save("meetings/abc/processed/b.wav", _chunks(b"y")))
+    assert delete_prefix.apply(args=("meetings/abc",)).get() == 2
+    assert not asyncio.run(storage.exists("meetings/abc/original/a.wav"))
+    assert delete_prefix.apply(args=("meetings/abc",)).get() == 0  # idempotent

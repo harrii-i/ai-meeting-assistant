@@ -40,6 +40,17 @@ cd ../frontend && npm install && npm run dev
 
 Or: `docker compose up --build`.
 
+## Backend at a glance (Phase 1)
+
+- REST API under `/api/v1`: `auth` (register, login, refresh, logout, me), `users/me`
+  (profile, password), `meetings` (CRUD, search, filter, sort, pagination), `health`.
+- JWT access tokens + rotating refresh tokens in an HttpOnly cookie; Argon2id password hashing.
+- Strict per-user ownership: other users' meetings are indistinguishable from non-existent ones.
+- Responses: `{"success": true, "data", "message"}`; errors: `{"success": false, "error": {"code", ...}}`.
+- API docs at http://localhost:8000/docs, `/redoc`, `/openapi.json`.
+- Schema managed only by Alembic: `cd backend && .venv/bin/alembic upgrade head`.
+- Tests: `cd backend && .venv/bin/pytest` (unit + integration against real Postgres and Redis).
+
 ## Documentation
 
 - [Architecture](docs/architecture.md)

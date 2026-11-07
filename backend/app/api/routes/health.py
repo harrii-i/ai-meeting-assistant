@@ -44,7 +44,13 @@ async def _run_check(name: str, check: Callable[[], Awaitable[None]]) -> Depende
     return DependencyCheck(status="ok", latency_ms=round((time.perf_counter() - started) * 1000, 2))
 
 
-@router.get("/health", response_model=HealthResponse, summary="Service and dependency health")
+@router.get(
+    "/health",
+    response_model=HealthResponse,
+    summary="Service and dependency health",
+    description="Checks PostgreSQL and Redis connectivity. Not wrapped in the API envelope (infrastructure probe).",
+    responses={503: {"model": HealthResponse, "description": "At least one dependency is unavailable"}},
+)
 async def health(response: Response) -> HealthResponse:
     db, redis = await asyncio.gather(_run_check("database", check_database), _run_check("redis", check_redis))
     checks = {"database": db, "redis": redis}
