@@ -7,7 +7,6 @@ import { StatsOverview } from "@/components/dashboard/stats-overview";
 import { MeetingDetailView } from "@/components/meetings/meeting-detail-view";
 import { MeetingsView } from "@/components/meetings/meetings-view";
 import { NewMeetingButton } from "@/components/meetings/new-meeting-button";
-import { IN_PROGRESS_STATUSES } from "@/lib/constants";
 import { queryKeys } from "@/lib/query-keys";
 
 import { navigation } from "../navigation-mock";
@@ -15,33 +14,48 @@ import { fail, meeting, mockApi, ok, page, renderWithProviders, signIn, type Cal
 
 const isList = (c: Call) => c.method === "GET" && c.url.pathname === "/api/v1/meetings";
 
+const stats = (overrides: Partial<Record<string, number>> = {}) => ({
+  total: 7,
+  completed: 3,
+  in_progress: 2,
+  failed: 1,
+  total_duration_seconds: 0,
+  ...overrides,
+});
+
 describe("dashboard statistics", () => {
-  it("shows skeletons, then real totals from the API", async () => {
+  it("shows skeletons, then real totals from a single stats request", async () => {
     signIn();
-    const calls = mockApi(({ url }) => {
-      const statuses = url.searchParams.getAll("status");
-      const total = statuses.length === 0 ? 7 : statuses[0] === "completed" ? 3 : 2;
-      return { body: ok(page([], { total })) };
-    });
+    const calls = mockApi(() => ({ body: ok(stats()) }));
     renderWithProviders(<StatsOverview />);
     expect(screen.getByLabelText("Loading Total meetings")).toBeInTheDocument();
 
-    const stats = await screen.findByRole("region", { name: "Statistics" });
-    await waitFor(() => expect(within(stats).getByText("7")).toBeInTheDocument());
-    expect(within(stats).getByText("3")).toBeInTheDocument();
-    expect(within(stats).getByText("2")).toBeInTheDocument();
-    expect(within(stats).getByText("Available once recordings are processed")).toBeInTheDocument();
+    const region = await screen.findByRole("region", { name: "Statistics" });
+    await waitFor(() => expect(within(region).getByText("7")).toBeInTheDocument());
+    expect(within(region).getByText("3")).toBeInTheDocument();
+    expect(within(region).getByText("2")).toBeInTheDocument();
+    // No recording has a duration yet: shown as unavailable, not as "0s".
+    expect(within(region).getByText("Available once recordings are processed")).toBeInTheDocument();
+    expect(within(region).queryByText("0s")).not.toBeInTheDocument();
 
-    // Counts are real list totals: one cheap page_size=1 query per statistic.
-    expect(calls.every((c) => c.url.searchParams.get("page_size") === "1")).toBe(true);
-    const inProgress = calls.find((c) => c.url.searchParams.getAll("status").length > 1)!;
-    expect(inProgress.url.searchParams.getAll("status")).toEqual(IN_PROGRESS_STATUSES);
+    expect(calls).toHaveLength(1);
+    expect(calls[0].method).toBe("GET");
+    expect(calls[0].url.pathname).toBe("/api/v1/meetings/stats");
+  });
+
+  it("shows the total recorded time once recordings have durations", async () => {
+    signIn();
+    mockApi(() => ({ body: ok(stats({ total_duration_seconds: 2 * 3600 + 5 * 60 + 9 })) }));
+    renderWithProviders(<StatsOverview />);
+    const region = await screen.findByRole("region", { name: "Statistics" });
+    expect(await within(region).findByText("2h 5m")).toBeInTheDocument();
+    expect(within(region).getByText("Across all recordings")).toBeInTheDocument();
   });
 
   it("shows an error with retry", async () => {
     signIn();
     let healthy = false;
-    mockApi(() => (healthy ? { body: ok(page([], { total: 1 })) } : { status: 500, body: fail("INTERNAL_SERVER_ERROR") }));
+    mockApi(() => (healthy ? { body: ok(stats()) } : { status: 500, body: fail("INTERNAL_SERVER_ERROR") }));
     renderWithProviders(<StatsOverview />);
     expect(await screen.findByText("Couldn't load statistics")).toBeInTheDocument();
     healthy = true;

@@ -2,10 +2,9 @@
 
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 
-import { IN_PROGRESS_STATUSES } from "@/lib/constants";
 import { queryKeys } from "@/lib/query-keys";
 import * as meetingService from "@/services/meeting-service";
-import type { Meeting, MeetingCreateInput, MeetingListParams, MeetingStatus, MeetingUpdateInput } from "@/types/meeting";
+import type { Meeting, MeetingCreateInput, MeetingListParams, MeetingUpdateInput } from "@/types/meeting";
 
 export function useMeetings(params: MeetingListParams) {
   return useQuery({
@@ -16,30 +15,12 @@ export function useMeetings(params: MeetingListParams) {
   });
 }
 
-/** Number of meetings matching `statuses` (all meetings when empty). Uses `total` from a 1-item page. */
-export function useMeetingCount(statuses: readonly MeetingStatus[] = []) {
-  return useQuery({
-    queryKey: queryKeys.meetings.count(statuses),
-    queryFn: ({ signal }) =>
-      meetingService.getMeetings({ page: 1, page_size: 1, status: [...statuses] }, signal).then((p) => p.total),
-  });
-}
-
-/** Dashboard statistics derived from real list totals (no aggregate endpoint exists). */
+/** Dashboard statistics from `GET /meetings/stats` (one aggregate query on the server). */
 export function useMeetingStats() {
-  const total = useMeetingCount();
-  const completed = useMeetingCount(["completed"]);
-  const inProgress = useMeetingCount(IN_PROGRESS_STATUSES);
-  const queries = [total, completed, inProgress];
-  return {
-    total: total.data,
-    completed: completed.data,
-    inProgress: inProgress.data,
-    isPending: queries.some((q) => q.isPending),
-    isError: queries.some((q) => q.isError),
-    error: queries.find((q) => q.error)?.error ?? null,
-    refetch: () => Promise.all(queries.map((q) => q.refetch())),
-  };
+  return useQuery({
+    queryKey: queryKeys.meetings.stats(),
+    queryFn: ({ signal }) => meetingService.getMeetingStats(signal),
+  });
 }
 
 export function useMeeting(id: string, { enabled = true }: { enabled?: boolean } = {}) {
@@ -55,7 +36,7 @@ function useInvalidateMeetingLists() {
   return () =>
     Promise.all([
       queryClient.invalidateQueries({ queryKey: queryKeys.meetings.lists() }),
-      queryClient.invalidateQueries({ queryKey: [...queryKeys.meetings.all, "count"] }),
+      queryClient.invalidateQueries({ queryKey: queryKeys.meetings.stats() }),
     ]);
 }
 

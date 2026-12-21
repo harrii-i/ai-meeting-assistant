@@ -45,6 +45,17 @@ export interface MeetingListItem extends Meeting {
   summary_preview: string | null;
 }
 
+/** Mirrors backend `MeetingStats` (`GET /meetings/stats`). */
+export interface MeetingStats {
+  total: number;
+  completed: number;
+  /** Uploading, queued or anywhere in the processing pipeline. */
+  in_progress: number;
+  failed: number;
+  /** Sum of all recording durations, in seconds. */
+  total_duration_seconds: number;
+}
+
 export type MeetingSortField = "created_at" | "updated_at" | "title";
 export type SortOrder = "asc" | "desc";
 

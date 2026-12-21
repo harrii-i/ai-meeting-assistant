@@ -32,6 +32,7 @@ async def test_protected_operations_declare_bearer_auth(client: AsyncClient) -> 
         ("post", "/api/v1/users/me/password"),
         ("get", "/api/v1/meetings"),
         ("post", "/api/v1/meetings"),
+        ("get", "/api/v1/meetings/stats"),
         ("get", "/api/v1/meetings/{meeting_id}"),
         ("patch", "/api/v1/meetings/{meeting_id}"),
         ("delete", "/api/v1/meetings/{meeting_id}"),

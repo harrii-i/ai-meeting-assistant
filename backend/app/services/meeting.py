@@ -12,7 +12,14 @@ from app.models import Meeting, User
 from app.models.enums import MeetingStatus
 from app.repositories.meeting import MeetingRepository
 from app.schemas.common import Page
-from app.schemas.meeting import MeetingCreate, MeetingListItem, MeetingListParams, MeetingRead, MeetingUpdate
+from app.schemas.meeting import (
+    MeetingCreate,
+    MeetingListItem,
+    MeetingListParams,
+    MeetingRead,
+    MeetingStats,
+    MeetingUpdate,
+)
 from app.workers.tasks.storage import delete_prefix as delete_prefix_task
 
 logger = logging.getLogger(__name__)
@@ -70,6 +77,16 @@ class MeetingService:
             for meeting, speakers, actions, preview in rows
         ]
         return Page[MeetingListItem].build(items, total, params)
+
+    async def stats(self, user: User) -> MeetingStats:
+        total, completed, in_progress, failed, duration = await self.meetings.stats_for_user(user.id, ACTIVE_STATUSES)
+        return MeetingStats(
+            total=total,
+            completed=completed,
+            in_progress=in_progress,
+            failed=failed,
+            total_duration_seconds=duration,
+        )
 
     async def update(self, user: User, meeting_id: uuid.UUID, data: MeetingUpdate) -> Meeting:
         meeting = await self.get(user, meeting_id, for_update=True)

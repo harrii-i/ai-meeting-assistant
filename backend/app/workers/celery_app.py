@@ -6,6 +6,7 @@ ML stack. Heavy transcription tasks (Phase 3) are routed to a dedicated
 """
 
 from celery import Celery
+from celery.schedules import crontab
 
 from app.core.config import get_settings
 
@@ -15,7 +16,7 @@ celery_app = Celery(
     "meeting_assistant",
     broker=settings.broker_url,
     backend=settings.result_backend,
-    include=["app.workers.tasks.system", "app.workers.tasks.storage"],
+    include=["app.workers.tasks.system", "app.workers.tasks.storage", "app.workers.tasks.maintenance"],
 )
 
 celery_app.conf.update(
@@ -35,5 +36,12 @@ celery_app.conf.update(
     task_default_queue="default",
     task_routes={
         "app.workers.tasks.transcription.*": {"queue": "transcription"},
+    },
+    # Periodic tasks. Requires exactly one `celery beat` process (see docker-compose.yml).
+    beat_schedule={
+        "purge-expired-refresh-tokens": {
+            "task": "auth.purge_expired_refresh_tokens",
+            "schedule": crontab(hour=3, minute=30),  # daily, UTC
+        },
     },
 )

@@ -12,8 +12,8 @@ Related: [API](api-documentation.md) · [Database schema](database-schema.md) ·
 | Phase | Scope | Status |
 |---|---|---|
 | 0 | Monorepo, FastAPI + Next.js skeletons, Postgres/Redis, Celery, Docker Compose | ✅ Built and verified |
-| 1 | Backend foundation: schema, auth, users, meetings, storage, tests | ✅ Built and verified (152 backend tests) |
-| 2 | Frontend foundation: shell, auth, dashboard, meetings, settings | ✅ Built and verified (64 unit/component + 16 E2E tests) |
+| 1 | Backend foundation: schema, auth, users, meetings, storage, tests | ✅ Built and verified (159 backend tests incl. later hardening) |
+| 2 | Frontend foundation: shell, auth, dashboard, meetings, settings | ✅ Built and verified (65 unit/component + 16 E2E tests) |
 | 3 | Upload, FFmpeg, WhisperX, alignment, diarization, worker | ⏸ Assessed, paused until disk space is freed (see [§9](#9-phase-3-readiness)) |
 | 4–8 | Playback, AI insights, chat, export, production readiness | Planned |
 
@@ -52,7 +52,8 @@ Related: [API](api-documentation.md) · [Database schema](database-schema.md) ·
 |---|---|---|---|
 | Frontend | `frontend/` | Next.js standalone server | UI, session handling, all user workflows |
 | API | `backend/app` | `uvicorn app.main:app` | Auth, authorization, CRUD, validation, job orchestration (planned) |
-| Default worker | `backend/app/workers` | `celery -A app.workers.celery_app:celery_app worker -Q default` | Housekeeping (deferred storage cleanup, ping) |
+| Default worker | `backend/app/workers` | `celery -A app.workers.celery_app:celery_app worker -Q default` | Housekeeping (deferred storage cleanup, refresh-token purge, ping) |
+| Beat | `backend/app/workers/celery_app.py` | `celery -A app.workers.celery_app:celery_app beat` (exactly one) | Schedules periodic tasks onto the default queue |
 | Transcription worker | planned | separate process/image, `-Q transcription` | Heavy ML inference, never imported by the API |
 | PostgreSQL | — | 14+ (dev cluster in `.devdata/`) | Source of truth for all application state |
 | Redis | — | 6+ | Celery broker/results, auth rate limiting |
@@ -195,7 +196,7 @@ summarizing, completed, failed, cancelled`. Full column reference:
 | Health | `GET /health`, `GET /api/v1/health` (unwrapped; 503 when a dependency is down) |
 | Auth | `POST /auth/register`, `/auth/login`, `/auth/refresh`, `/auth/logout`; `GET /auth/me` |
 | Users | `GET`/`PATCH /users/me`, `POST /users/me/password` |
-| Meetings | `POST /meetings`, `GET /meetings` (page, page_size ≤ 100, search, repeated status, sort_by, sort_order), `GET`/`PATCH`/`DELETE /meetings/{id}` |
+| Meetings | `POST /meetings`, `GET /meetings` (page, page_size ≤ 100, search, repeated status, sort_by, sort_order), `GET /meetings/stats`, `GET`/`PATCH`/`DELETE /meetings/{id}` |
 
 Responses use `{success, data, message}`; errors use stable `UPPER_SNAKE_CASE` codes. Details
 and examples: [api-documentation.md](api-documentation.md).
@@ -218,8 +219,15 @@ and examples: [api-documentation.md](api-documentation.md).
 - Celery app `meeting_assistant`, JSON serialization, `acks_late` +
   `reject_on_worker_lost` (redelivery if a worker dies), prefetch 1, time limits from settings.
 - Queues: `default` (running) and `transcription` (routing configured; worker planned).
-- Tasks today: `system.ping` (connectivity check) and `storage.delete_prefix` (retrying cleanup
-  used when inline file deletion fails, with exponential backoff and up to 10 retries).
+- Tasks today: `system.ping` (connectivity check), `storage.delete_prefix` (retrying cleanup
+  used when inline file deletion fails, with exponential backoff and up to 10 retries) and
+  `auth.purge_expired_refresh_tokens` (deletes expired refresh tokens in batches of 5,000; revoked
+  tokens are kept until they expire so replay detection still works).
+- Periodic tasks are scheduled by a single `celery beat` process (`beat_schedule` in
+  `celery_app.py`): the token purge runs daily at 03:30 UTC.
+- Tasks that touch the database run `asyncio.run` per task, so they use
+  `core.database.standalone_session()` (a private, unpooled engine) instead of the API's pooled
+  engine, whose connections are bound to one event loop.
 
 ### 4.8 Data deletion policy
 
@@ -306,8 +314,9 @@ logout         ──► POST /auth/logout ──► clear session and the whole
 - 4xx errors are not retried; network/5xx errors get two retries.
 - **Zustand** holds only `{status, accessToken, sessionExpired}`.
 - **URL** holds meeting-list filters, so they survive reloads and back/forward.
-- Dashboard statistics are real totals from `GET /meetings?page_size=1[&status=…]`.
-  "Recorded time" is shown as unavailable until an aggregate exists.
+- Dashboard statistics come from one `GET /meetings/stats` request (key `["meetings", "stats"]`,
+  invalidated by every meeting mutation). "Recorded time" shows the summed duration, or "—" until
+  a recording has been processed.
 
 ### 5.5 API client
 
@@ -340,12 +349,17 @@ build. ML settings (`WHISPER_*`, `HUGGINGFACE_TOKEN`) already exist and are unus
 | Suite | Tool | Scope | Result |
 |---|---|---|---|
 | Backend unit | pytest | security, schemas, storage, cleanup task | 57 pass |
-| Backend integration | pytest + real Postgres/Redis | auth, users, meetings, ownership, DB constraints, migrations (up/down/up + `alembic check`), OpenAPI | 95 pass |
-| Frontend unit/component | Vitest + Testing Library | API client (refresh, retry, timeout), validation, forms, guards, dashboard, meetings, settings | 64 pass |
+| Backend integration | pytest + real Postgres/Redis | auth, users, meetings, stats, ownership, DB constraints, migrations (up/down/up + `alembic check`), OpenAPI, token purge | 102 pass |
+| Frontend unit/component | Vitest + Testing Library | API client (refresh, retry, timeout), validation, forms, guards, dashboard, meetings, settings | 65 pass |
 | End-to-end | Playwright + real API on a disposable DB | auth flows, token refresh, cross-user access, CRUD, search/filter/sort/pagination, settings, responsive | 16 pass |
 | Static checks | ruff, mypy `--strict`, ESLint, tsc strict, `next build` | — | clean |
 
 Integration tests refuse to run against any database whose name doesn't end in `_test`.
+
+**CI** (`.github/workflows/ci.yml`) runs every suite above on each pull request and push to `main`,
+in four parallel jobs: backend (Postgres + Redis service containers), frontend, end-to-end (API on
+8020 and web on 3020, as in the setup guide) and Docker Compose (builds every image, boots the stack
+and checks that the API, frontend, worker and beat are up).
 
 ## 8. Key decisions
 

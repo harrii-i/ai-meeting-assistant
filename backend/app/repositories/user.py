@@ -1,7 +1,7 @@
 import uuid
 from datetime import datetime
 
-from sqlalchemy import select, update
+from sqlalchemy import delete, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models import RefreshToken, User
@@ -36,6 +36,17 @@ class RefreshTokenRepository:
         """Row-locks the token so concurrent refreshes of the same token serialize."""
         stmt = select(RefreshToken).where(RefreshToken.token_hash == token_hash).with_for_update()
         return (await self.session.execute(stmt)).scalar_one_or_none()
+
+    async def delete_expired(self, now: datetime, *, limit: int) -> int:
+        """Delete up to ``limit`` tokens that expired before ``now``; returns how many were deleted."""
+        expired_ids = select(RefreshToken.id).where(RefreshToken.expires_at < now).limit(limit)
+        stmt = (
+            delete(RefreshToken)
+            .where(RefreshToken.id.in_(expired_ids))
+            .returning(RefreshToken.id)
+            .execution_options(synchronize_session=False)
+        )
+        return len((await self.session.execute(stmt)).all())
 
     async def revoke_all_for_user(self, user_id: uuid.UUID, now: datetime) -> None:
         await self.session.execute(

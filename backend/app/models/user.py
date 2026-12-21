@@ -39,7 +39,8 @@ class RefreshToken(UUIDPrimaryKeyMixin, CreatedAtMixin, Base):
 
     user_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
     token_hash: Mapped[str] = mapped_column(String(64), unique=True)
-    expires_at: Mapped[datetime]
+    # Indexed for the periodic purge of expired tokens (auth.purge_expired_refresh_tokens).
+    expires_at: Mapped[datetime] = mapped_column(index=True)
     revoked_at: Mapped[datetime | None]
     # Set when this token was rotated; distinguishes a benign concurrent refresh
     # from reuse of a stolen token.

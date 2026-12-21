@@ -1,7 +1,8 @@
 # Database Schema
 
 PostgreSQL. All schema changes go through Alembic (`backend/migrations/`).
-Initial revision: `12e4b1f8f72c_initial_schema`.
+Initial revision: `12e4b1f8f72c_initial_schema`; then `b7d42e9a1c35` (index on
+`refresh_tokens.expires_at`).
 
 ## Conventions
 
@@ -54,8 +55,8 @@ Needed for real logout, rotation and stolen-token detection.
 | id | uuid PK | |
 | user_id | uuid FK → users (CASCADE) | indexed |
 | token_hash | varchar(64) | SHA-256 of the opaque token; unique. Raw tokens are never stored |
-| expires_at | timestamptz | |
-| revoked_at | timestamptz null | |
+| expires_at | timestamptz | indexed; expired rows are purged daily (`auth.purge_expired_refresh_tokens`) |
+| revoked_at | timestamptz null | revoked rows are kept until they expire, so replay detection keeps working |
 | replaced_by_id | uuid FK → refresh_tokens null | set on rotation; distinguishes a benign concurrent refresh from replay |
 | created_at | timestamptz | |
 

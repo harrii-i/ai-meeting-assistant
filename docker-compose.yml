@@ -78,6 +78,18 @@ services:
       migrate: { condition: service_completed_successfully }
       redis: { condition: service_healthy }
 
+  # Scheduler for periodic tasks (e.g. purging expired refresh tokens); the worker runs them.
+  # Run exactly ONE beat process per deployment, or scheduled tasks run more than once.
+  beat:
+    build: ./backend
+    command: ["celery", "-A", "app.workers.celery_app:celery_app", "beat", "--loglevel=INFO", "--schedule=/tmp/celerybeat-schedule"]
+    environment: *backend-env
+    healthcheck:
+      disable: true
+    depends_on:
+      migrate: { condition: service_completed_successfully }
+      redis: { condition: service_healthy }
+
   frontend:
     build:
       context: ./frontend

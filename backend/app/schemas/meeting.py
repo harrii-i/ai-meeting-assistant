@@ -95,6 +95,16 @@ class MeetingListItem(MeetingRead):
     summary_preview: str | None
 
 
+class MeetingStats(ORMModel):
+    """Dashboard aggregates over all of the caller's meetings."""
+
+    total: int = Field(description="All meetings")
+    completed: int = Field(description="Meetings whose processing finished")
+    in_progress: int = Field(description="Meetings uploading, queued or anywhere in the processing pipeline")
+    failed: int = Field(description="Meetings whose processing failed")
+    total_duration_seconds: float = Field(description="Sum of all recording durations in seconds (0 when none)")
+
+
 class MeetingSortField(StrEnum):
     CREATED_AT = "created_at"
     UPDATED_AT = "updated_at"
