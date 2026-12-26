@@ -161,6 +161,7 @@ path yields `422`.
 | GET | `/meetings/{meeting_id}` | 200 `MeetingRead` |
 | PATCH | `/meetings/{meeting_id}` | 200 `MeetingRead` |
 | DELETE | `/meetings/{meeting_id}` | 204, no body |
+| POST | `/meetings/{meeting_id}/upload` | 202 `MeetingRead` (`status: "queued"`) |
 
 **Create**
 
@@ -210,6 +211,34 @@ action items, chat, processing jobs), then removes the meeting's stored files. I
 cleanup fails, it is handed to a retrying background task (`storage.delete_prefix`); the API still
 returns 204 because the meeting is already gone and its files are unreachable.
 
+**Upload** — `POST /api/v1/meetings/{meeting_id}/upload`, `multipart/form-data` with one part, `file`.
+
+```bash
+curl -X POST http://localhost:8000/api/v1/meetings/<id>/upload \
+  -H "Authorization: Bearer <token>" -F "file=@standup.m4a"
+```
+
+- Accepted: `.aac .flac .m4a .mkv .mov .mp3 .mp4 .oga .ogg .opus .wav .webm`. The extension, the
+  MIME type (`audio/*`, `video/*` or generic) **and** the file's first bytes must agree; the
+  contents are checked, not just the name.
+- Size limit `MAX_UPLOAD_SIZE_MB` (default 500). A `Content-Length` over the limit is rejected
+  before the body is read; the limit is enforced again while the file is stored.
+- Allowed while the meeting is `pending`, `failed` or `cancelled`. Uploading again replaces the
+  earlier recording and clears anything derived from it (duration, detected language, error).
+- On success the file is stored under a generated key, a `processing_jobs` row is created and the
+  `transcription.process_meeting` task is queued; the meeting becomes `queued`.
+
+| Status | Code | When |
+|---|---|---|
+| 404 | `MEETING_NOT_FOUND` | Unknown meeting or someone else's |
+| 409 | `MEETING_PROCESSING` | The recording is already queued or being processed |
+| 409 | `RECORDING_ALREADY_PROCESSED` | The meeting is `completed`; create a new meeting instead |
+| 411 | `LENGTH_REQUIRED` | No `Content-Length` header (chunked bodies are refused) |
+| 413 | `RECORDING_TOO_LARGE` | Over the limit; `details.max_bytes` |
+| 415 | `UNSUPPORTED_RECORDING_FORMAT` | Unknown extension, non-media MIME type, empty file or contents that don't match the extension; `details.accepted_extensions` |
+| 422 | `VALIDATION_ERROR` | No `file` part (`loc: ["body", "file"]`) |
+| 503 | `PROCESSING_UNAVAILABLE` | Stored, but the task couldn't be queued; the meeting is `failed` and can be uploaded again |
+
 **`MeetingRead`**: `id, title, description, original_filename, file_size, duration, language,
 requested_language, expected_speakers, status, processing_error, has_recording, created_at,
 updated_at, completed_at`. Storage paths and the owner id are never exposed.
@@ -228,15 +257,17 @@ The web app calls the API only through `frontend/services/api-client.ts`:
 |---|---|
 | `auth-service.ts` | `POST /auth/register`, `/auth/login`, `/auth/refresh`, `/auth/logout`; `GET /auth/me` |
 | `user-service.ts` | `GET`/`PATCH /users/me`, `POST /users/me/password` |
-| `meeting-service.ts` | `GET /meetings`, `GET /meetings/stats`, `POST /meetings`, `GET`/`PATCH`/`DELETE /meetings/{id}` |
+| `meeting-service.ts` | `GET /meetings`, `GET /meetings/stats`, `POST /meetings`, `GET`/`PATCH`/`DELETE /meetings/{id}`, `POST /meetings/{id}/upload` |
 | `health.ts` | `GET /health` (Settings → System) |
 
 - Every request uses `credentials: "include"` (the refresh cookie) and a 15 s timeout.
 - `ACCESS_TOKEN_EXPIRED` triggers one shared refresh and a retry; other 401s are surfaced.
 - 422 `details` with `loc: ["body", <field>]` are shown next to the matching form field.
 - Dashboard statistics (counts and recorded time) come from one `GET /meetings/stats` request.
+- Uploads go through `apiUpload` (XMLHttpRequest, for upload progress): no timeout, cancellable,
+  and the same one-time refresh on `ACCESS_TOKEN_EXPIRED`.
 
 ## Coming in later phases
 
-Upload (`/meetings/{id}/upload`, Phase 3), processing (`/process`, `/status`, `/retry`, `/cancel`,
-SSE stream), transcripts, speakers, summaries, action items, chat and export.
+Processing (`/status`, `/retry`, `/cancel`, SSE stream), transcripts, speakers, audio streaming
+(rest of Phase 3), summaries, action items, chat and export.

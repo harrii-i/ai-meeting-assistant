@@ -1,4 +1,4 @@
-import { apiData } from "@/services/api-client";
+import { apiData, apiUpload, type UploadOptions } from "@/services/api-client";
 import type { Page } from "@/types/api";
 import type {
   Meeting,
@@ -47,4 +47,15 @@ export function updateMeeting(id: string, input: MeetingUpdateInput): Promise<Me
 /** DELETE /meetings/{id} — 204, removes the meeting, its data and files. */
 export async function deleteMeeting(id: string): Promise<void> {
   await apiData<null>(`/meetings/${encodeURIComponent(id)}`, { method: "DELETE" });
+}
+
+/**
+ * POST /meetings/{id}/upload — multipart `file`; returns the meeting, now `queued`.
+ * 413 RECORDING_TOO_LARGE, 415 UNSUPPORTED_RECORDING_FORMAT, 409 MEETING_PROCESSING /
+ * RECORDING_ALREADY_PROCESSED, 503 PROCESSING_UNAVAILABLE (file kept, meeting marked failed).
+ */
+export function uploadRecording(id: string, file: File, options: UploadOptions = {}): Promise<Meeting> {
+  const form = new FormData();
+  form.append("file", file, file.name);
+  return apiUpload<Meeting>(`/meetings/${encodeURIComponent(id)}/upload`, form, options);
 }

@@ -35,7 +35,7 @@ test("create, view, edit and delete a meeting", async ({ page }) => {
   // Lands on the new meeting's page
   await expect(page).toHaveURL(/\/meetings\/[0-9a-f-]{36}$/);
   await expect(page.getByRole("heading", { level: 1, name: "Product Planning Meeting" })).toBeVisible();
-  await expect(page.getByText("Your meeting workspace is ready")).toBeVisible();
+  await expect(page.getByText("Upload the recording", { exact: true })).toBeVisible();
   await expect(page.getByRole("tab", { name: "Transcript" })).toBeDisabled();
   await expect(page.getByLabel("breadcrumb").getByText("Product Planning Meeting")).toBeVisible();
 

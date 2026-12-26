@@ -1,6 +1,7 @@
-import { AlertTriangle, Sparkles } from "lucide-react";
+import { AlertTriangle } from "lucide-react";
 import type { ReactNode } from "react";
 
+import { MeetingRecordingPanel } from "@/components/meetings/meeting-recording-panel";
 import { StatusBadge } from "@/components/shared/status-badge";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { languageLabel } from "@/lib/constants";
@@ -43,16 +44,7 @@ export function MeetingOverview({ meeting }: { meeting: Meeting }) {
             )}
           </CardContent>
         </Card>
-        <section className="flex flex-col items-center gap-3 rounded-xl border border-dashed px-6 py-12 text-center">
-          <span className="flex size-11 items-center justify-center rounded-full bg-primary/10 text-primary">
-            <Sparkles className="size-5" aria-hidden />
-          </span>
-          <h2 className="font-medium">Your meeting workspace is ready</h2>
-          <p className="max-w-md text-sm text-muted-foreground">
-            Audio transcription functionality will be available when recording processing is implemented. The
-            transcript, summary, action items and AI chat for this meeting will appear here.
-          </p>
-        </section>
+        <MeetingRecordingPanel meeting={meeting} />
       </div>
       <Card size="sm" className="h-fit">
         <CardHeader>

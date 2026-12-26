@@ -74,9 +74,15 @@ export interface MeetingCreateInput {
   description?: string | null;
   /** ISO 639 code, or "auto" for detection. */
   language?: string;
+  /** Diarization hint (1–20); omit if unknown. */
+  expected_speakers?: number | null;
 }
 
 export interface MeetingUpdateInput {
   title?: string;
   description?: string | null;
+  /** ISO 639 code, or "auto" for detection. Rejected while the recording is processing. */
+  language?: string;
+  /** Rejected while the recording is processing; null clears it. */
+  expected_speakers?: number | null;
 }

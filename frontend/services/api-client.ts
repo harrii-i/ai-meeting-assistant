@@ -123,25 +123,28 @@ async function send(path: string, options: RequestOptions, token: string | null)
     timeout.dispose();
   }
 
-  const text = await response.text();
-  let body: unknown = null;
-  if (text) {
-    try {
-      body = JSON.parse(text);
-    } catch {
-      body = text;
-    }
-  }
-  return { response, body };
+  return { response, body: parseBody(await response.text()) };
 }
 
-function toApiError(response: Response, body: unknown): ApiError {
+function parseBody(text: string): unknown {
+  if (!text) return null;
+  try {
+    return JSON.parse(text);
+  } catch {
+    return text;
+  }
+}
+
+function toApiError(status: number, body: unknown): ApiError {
   if (isApiErrorBody(body)) {
     const { code, message, details, request_id } = body.error;
-    return new ApiError(response.status, code, message, details, request_id);
+    return new ApiError(status, code, message, details, request_id);
   }
-  return new ApiError(response.status, "HTTP_ERROR", `Request failed with status ${response.status}`);
+  return new ApiError(status, "HTTP_ERROR", `Request failed with status ${status}`);
 }
+
+const isTokenExpired = (status: number, body: unknown) =>
+  status === 401 && isApiErrorBody(body) && body.error.code === "ACCESS_TOKEN_EXPIRED";
 
 /** Low-level request returning the parsed body as-is (no envelope unwrapping). */
 export async function apiRequest<T>(path: string, options: RequestOptions = {}): Promise<T> {
@@ -149,7 +152,7 @@ export async function apiRequest<T>(path: string, options: RequestOptions = {}):
   const token = useAuth ? useAuthStore.getState().accessToken : null;
   let { response, body } = await send(path, options, token);
 
-  if (useAuth && response.status === 401 && isApiErrorBody(body) && body.error.code === "ACCESS_TOKEN_EXPIRED") {
+  if (useAuth && isTokenExpired(response.status, body)) {
     const fresh = await refreshAccessToken({ expireOnFailure: true });
     if (fresh) ({ response, body } = await send(path, options, fresh));
   }
@@ -157,13 +160,71 @@ export async function apiRequest<T>(path: string, options: RequestOptions = {}):
   if (response.ok || options.acceptStatuses?.includes(response.status)) {
     return body as T;
   }
-  throw toApiError(response, body);
+  throw toApiError(response.status, body);
 }
 
 /** Request a JSON endpoint and return the envelope's `data`. */
 export async function apiData<T>(path: string, options: RequestOptions = {}): Promise<T> {
   const body = await apiRequest<ApiResponse<T> | null>(path, options);
   return (body?.data ?? null) as T;
+}
+
+// ---------------------------------------------------------------------------
+// File uploads (XMLHttpRequest: fetch can't report upload progress)
+// ---------------------------------------------------------------------------
+
+export interface UploadOptions {
+  signal?: AbortSignal;
+  /** Called with the fraction (0–1) of the body sent so far. */
+  onProgress?: (fraction: number) => void;
+}
+
+function sendForm(
+  path: string,
+  form: FormData,
+  token: string | null,
+  { signal, onProgress }: UploadOptions,
+): Promise<{ status: number; body: unknown }> {
+  return new Promise((resolve, reject) => {
+    if (signal?.aborted) {
+      reject(new DOMException("Upload cancelled", "AbortError"));
+      return;
+    }
+    const xhr = new XMLHttpRequest();
+    const onAbort = () => xhr.abort();
+    xhr.open("POST", `${config.apiUrl}${path}`);
+    xhr.withCredentials = true;
+    xhr.setRequestHeader("Accept", "application/json");
+    if (token) xhr.setRequestHeader("Authorization", `Bearer ${token}`);
+    xhr.upload.onprogress = (event) => {
+      if (event.lengthComputable && event.total > 0) onProgress?.(event.loaded / event.total);
+    };
+    xhr.onload = () => resolve({ status: xhr.status, body: parseBody(xhr.responseText) });
+    xhr.onerror = () =>
+      reject(new ApiError(0, "NETWORK_ERROR", "Unable to reach the server. Check your connection."));
+    xhr.onabort = () => reject(new DOMException("Upload cancelled", "AbortError"));
+    xhr.onloadend = () => signal?.removeEventListener("abort", onAbort);
+    signal?.addEventListener("abort", onAbort, { once: true });
+    xhr.send(form);
+  });
+}
+
+/**
+ * POST multipart form data with upload progress and return the envelope's `data`.
+ * No timeout (large recordings take a while); cancel with `signal` (rejects with an AbortError).
+ * Refreshes an expired access token once, like `apiRequest`.
+ */
+export async function apiUpload<T>(path: string, form: FormData, options: UploadOptions = {}): Promise<T> {
+  let { status, body } = await sendForm(path, form, useAuthStore.getState().accessToken, options);
+  if (isTokenExpired(status, body)) {
+    const fresh = await refreshAccessToken({ expireOnFailure: true });
+    if (fresh) {
+      options.onProgress?.(0);
+      ({ status, body } = await sendForm(path, form, fresh, options));
+    }
+  }
+  if (status >= 200 && status < 300) return ((body as ApiResponse<T> | null)?.data ?? null) as T;
+  throw toApiError(status, body);
 }
 
 // ---------------------------------------------------------------------------

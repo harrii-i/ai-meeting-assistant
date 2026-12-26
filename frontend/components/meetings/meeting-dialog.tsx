@@ -105,7 +105,7 @@ function MeetingForm({
         <DialogTitle>{mode === "create" ? "New meeting" : "Edit meeting"}</DialogTitle>
         <DialogDescription>
           {mode === "create"
-            ? "Create a workspace for a meeting. You'll be able to attach its recording once uploads are available."
+            ? "Create a workspace for a meeting. You can upload its recording from the meeting page."
             : "Update the meeting's title and description."}
         </DialogDescription>
       </DialogHeader>

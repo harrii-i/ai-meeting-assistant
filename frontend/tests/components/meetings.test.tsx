@@ -161,7 +161,7 @@ describe("meetings page", () => {
 describe("meeting details", () => {
   const detail = meeting({ title: "Board review", description: "Quarterly numbers", requested_language: "de" });
 
-  it("renders metadata, the workspace state and disabled future tabs", async () => {
+  it("renders metadata, the upload card and disabled future tabs", async () => {
     signIn();
     navigation.params = { meetingId: detail.id };
     mockApi(() => ({ body: ok(detail) }));
@@ -169,7 +169,7 @@ describe("meeting details", () => {
     expect(await screen.findByRole("heading", { level: 1, name: "Board review" })).toBeInTheDocument();
     expect(screen.getByText("Quarterly numbers")).toBeInTheDocument();
     expect(screen.getByText("German")).toBeInTheDocument();
-    expect(screen.getByText("Your meeting workspace is ready")).toBeInTheDocument();
+    expect(screen.getByText("Upload the recording")).toBeInTheDocument();
     expect(screen.getByRole("tab", { name: "Overview" })).toHaveAttribute("aria-selected", "true");
     for (const name of ["Transcript", "Summary", "Action items", "AI chat"]) {
       expect(screen.getByRole("tab", { name })).toHaveAttribute("aria-disabled", "true");

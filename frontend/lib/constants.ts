@@ -77,6 +77,35 @@ export const MEETINGS_PAGE_SIZE = 12;
 export const RECENT_MEETINGS_COUNT = 5;
 export const SEARCH_DEBOUNCE_MS = 350;
 
+/** Statuses in which a (new) recording can be uploaded. Mirrors the backend's upload rules. */
+export const UPLOADABLE_STATUSES: MeetingStatus[] = ["pending", "failed", "cancelled"];
+
+/** Mirrors backend `ACCEPTED_EXTENSIONS` (app/services/media_formats.py). */
+export const RECORDING_EXTENSIONS = [
+  ".aac",
+  ".flac",
+  ".m4a",
+  ".mkv",
+  ".mov",
+  ".mp3",
+  ".mp4",
+  ".oga",
+  ".ogg",
+  ".opus",
+  ".wav",
+  ".webm",
+] as const;
+
+/** Mirrors the backend's default `MAX_UPLOAD_SIZE_MB`. The server enforces the real limit (413). */
+export const MAX_UPLOAD_MB = 500;
+export const MAX_UPLOAD_BYTES = MAX_UPLOAD_MB * 1024 * 1024;
+
+/** Diarization hint. "auto" = unknown (sent as null). The backend accepts 1–20. */
+export const EXPECTED_SPEAKER_OPTIONS = [
+  { value: "auto", label: "Not sure" },
+  ...Array.from({ length: 20 }, (_, i) => ({ value: String(i + 1), label: String(i + 1) })),
+] as const satisfies readonly { value: string; label: string }[];
+
 /** "auto" = automatic detection (backend stores it as null). Codes are ISO 639-1. */
 export const LANGUAGE_OPTIONS = [
   { value: "auto", label: "Detect automatically" },

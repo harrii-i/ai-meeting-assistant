@@ -14,7 +14,7 @@ Related: [API](api-documentation.md) · [Database schema](database-schema.md) ·
 | 0 | Monorepo, FastAPI + Next.js skeletons, Postgres/Redis, Celery, Docker Compose | ✅ Built and verified |
 | 1 | Backend foundation: schema, auth, users, meetings, storage, tests | ✅ Built and verified (159 backend tests incl. later hardening) |
 | 2 | Frontend foundation: shell, auth, dashboard, meetings, settings | ✅ Built and verified (65 unit/component + 16 E2E tests) |
-| 3 | Upload, FFmpeg, WhisperX, alignment, diarization, worker | ⏸ Assessed, paused until disk space is freed (see [§9](#9-phase-3-readiness)) |
+| 3 | Upload, FFmpeg, WhisperX, alignment, diarization, worker | Next — planned in five slices ([plan](implementation-plan.md#phase-3--transcription-engine)); disk blocker resolved |
 | 4–8 | Playback, AI insights, chat, export, production readiness | Planned |
 
 ## 2. System overview
@@ -197,6 +197,7 @@ summarizing, completed, failed, cancelled`. Full column reference:
 | Auth | `POST /auth/register`, `/auth/login`, `/auth/refresh`, `/auth/logout`; `GET /auth/me` |
 | Users | `GET`/`PATCH /users/me`, `POST /users/me/password` |
 | Meetings | `POST /meetings`, `GET /meetings` (page, page_size ≤ 100, search, repeated status, sort_by, sort_order), `GET /meetings/stats`, `GET`/`PATCH`/`DELETE /meetings/{id}` |
+| Recordings | `POST /meetings/{id}/upload` (multipart; signature-checked; creates a processing job and queues `transcription.process_meeting`) |
 
 Responses use `{success, data, message}`; errors use stable `UPPER_SNAKE_CASE` codes. Details
 and examples: [api-documentation.md](api-documentation.md).
@@ -218,7 +219,8 @@ and examples: [api-documentation.md](api-documentation.md).
 
 - Celery app `meeting_assistant`, JSON serialization, `acks_late` +
   `reject_on_worker_lost` (redelivery if a worker dies), prefetch 1, time limits from settings.
-- Queues: `default` (running) and `transcription` (routing configured; worker planned).
+- Queues: `default` (running) and `transcription` (tasks named `transcription.*`; the API enqueues
+  `transcription.process_meeting` by name on upload; the worker that consumes it is planned).
 - Tasks today: `system.ping` (connectivity check), `storage.delete_prefix` (retrying cleanup
   used when inline file deletion fails, with exponential backoff and up to 10 retries) and
   `auth.purge_expired_refresh_tokens` (deletes expired refresh tokens in batches of 5,000; revoked
@@ -279,8 +281,8 @@ frontend/
 | `/login`, `/register` | signed out | Forms with client validation mirroring backend rules; signed-in users are sent to `?next=` |
 | `/dashboard` | signed in | Welcome, statistics, recent meetings, upload / new-meeting actions |
 | `/meetings` | signed in | Search, status filter, sort, pagination (all in the URL), create/edit/delete |
-| `/meetings/[meetingId]` | signed in | Metadata, description, "workspace ready" state, disabled future tabs, edit/delete |
-| `/upload` | signed in | Intentional "coming soon" state (uploads arrive in Phase 3) |
+| `/meetings/[meetingId]` | signed in | Metadata, description, recording upload (pending/failed/cancelled) or processing notice, disabled future tabs, edit/delete |
+| `/upload` | signed in | Recording (drag-and-drop), title, language, speaker count; creates the meeting, uploads with progress, opens it |
 | `/settings` | signed in | Profile, appearance (light/dark/system), password, account, system status |
 
 ### 5.3 Session handling
@@ -348,10 +350,10 @@ build. ML settings (`WHISPER_*`, `HUGGINGFACE_TOKEN`) already exist and are unus
 
 | Suite | Tool | Scope | Result |
 |---|---|---|---|
-| Backend unit | pytest | security, schemas, storage, cleanup task | 57 pass |
-| Backend integration | pytest + real Postgres/Redis | auth, users, meetings, stats, ownership, DB constraints, migrations (up/down/up + `alembic check`), OpenAPI, token purge | 102 pass |
-| Frontend unit/component | Vitest + Testing Library | API client (refresh, retry, timeout), validation, forms, guards, dashboard, meetings, settings | 65 pass |
-| End-to-end | Playwright + real API on a disposable DB | auth flows, token refresh, cross-user access, CRUD, search/filter/sort/pagination, settings, responsive | 16 pass |
+| Backend unit | pytest | security, schemas, storage, cleanup task, recording formats | 95 pass |
+| Backend integration | pytest + real Postgres/Redis | auth, users, meetings, stats, ownership, DB constraints, migrations (up/down/up + `alembic check`), OpenAPI, token purge, recording upload | 125 pass |
+| Frontend unit/component | Vitest + Testing Library | API client (refresh, retry, timeout, uploads), validation, forms, guards, dashboard, meetings, upload, settings | 78 pass |
+| End-to-end | Playwright + real API on a disposable DB | auth flows, token refresh, cross-user access, CRUD, search/filter/sort/pagination, recording upload, settings, responsive | 18 pass |
 | Static checks | ruff, mypy `--strict`, ESLint, tsc strict, `next build` | — | clean |
 
 Integration tests refuse to run against any database whose name doesn't end in `_test`.
@@ -420,6 +422,6 @@ and checks that the API, frontend, worker and beat are up).
 - No account deletion or email change; accounts are deactivated via `is_active`.
 - Rate limiting is per client IP; behind a proxy it needs trusted `X-Forwarded-For` handling.
 - Signed-in pages render on the client, so hard reloads show a brief loader.
-- Docker Compose and the Dockerfiles are syntax-checked but have not been run (Docker is not
-  installed on the development machine).
+- Docker is not installed on the development machine; the Compose stack is built and booted only
+  in CI.
 - Recording upload, transcription and everything after them are not built yet.
