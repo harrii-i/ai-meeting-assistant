@@ -157,6 +157,7 @@ path yields `422`.
 |---|---|---|
 | POST | `/meetings` | 201 `MeetingRead` (`status: "pending"`) |
 | GET | `/meetings` | 200 `Page[MeetingListItem]` |
+| GET | `/meetings/stats` | 200 `MeetingStats` |
 | GET | `/meetings/{meeting_id}` | 200 `MeetingRead` |
 | PATCH | `/meetings/{meeting_id}` | 200 `MeetingRead` |
 | DELETE | `/meetings/{meeting_id}` | 204, no body |
@@ -189,6 +190,16 @@ Content-Type: application/json
 
 Results are ordered with the meeting id as a tie-breaker, so pages never overlap.
 
+**Stats** — `GET /api/v1/meetings/stats`: dashboard aggregates over the caller's meetings, computed
+in one query.
+
+```json
+{"total": 12, "completed": 7, "in_progress": 2, "failed": 1, "total_duration_seconds": 15840.5}
+```
+
+- `in_progress`: `uploading, queued, processing, transcribing, aligning, diarizing, summarizing`.
+- `total_duration_seconds`: sum of all recording durations; `0` until a recording has been processed.
+
 **Update** — partial: only fields present are changed; `null` clears optional fields. Editable:
 `title`, `description`, `language`, `expected_speakers`. `status`, file metadata, storage paths
 and timestamps are system-managed and rejected (422). Changing `language`/`expected_speakers`
@@ -217,17 +228,15 @@ The web app calls the API only through `frontend/services/api-client.ts`:
 |---|---|
 | `auth-service.ts` | `POST /auth/register`, `/auth/login`, `/auth/refresh`, `/auth/logout`; `GET /auth/me` |
 | `user-service.ts` | `GET`/`PATCH /users/me`, `POST /users/me/password` |
-| `meeting-service.ts` | `GET /meetings`, `POST /meetings`, `GET`/`PATCH`/`DELETE /meetings/{id}` |
+| `meeting-service.ts` | `GET /meetings`, `GET /meetings/stats`, `POST /meetings`, `GET`/`PATCH`/`DELETE /meetings/{id}` |
 | `health.ts` | `GET /health` (Settings → System) |
 
 - Every request uses `credentials: "include"` (the refresh cookie) and a 15 s timeout.
 - `ACCESS_TOKEN_EXPIRED` triggers one shared refresh and a retry; other 401s are surfaced.
 - 422 `details` with `loc: ["body", <field>]` are shown next to the matching form field.
-- Dashboard counts use list totals: `GET /meetings?page_size=1[&status=…]` (no aggregate
-  endpoint). "In progress" = `uploading, queued, processing, transcribing, aligning, diarizing,
-  summarizing`, sent as repeated `status` parameters.
+- Dashboard statistics (counts and recorded time) come from one `GET /meetings/stats` request.
 
 ## Coming in later phases
 
-Upload (`/meetings/{id}/upload`, Phase 2), processing (`/process`, `/status`, `/retry`, `/cancel`,
+Upload (`/meetings/{id}/upload`, Phase 3), processing (`/process`, `/status`, `/retry`, `/cancel`,
 SSE stream), transcripts, speakers, summaries, action items, chat and export.

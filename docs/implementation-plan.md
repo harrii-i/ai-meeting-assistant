@@ -65,8 +65,21 @@ Known limitations:
 - Signed-in pages render on the client (the session cookie belongs to the API origin), so
   there is a brief loader on hard reloads.
 - On a fresh visit without a session, the session probe logs a 401 in the browser console.
-- Total recording duration needs an aggregate endpoint; added with processing (Phase 3).
+- ~~Total recording duration needs an aggregate endpoint~~ — added (`GET /meetings/stats`, see below);
+  it shows real values once processing (Phase 3) fills in durations.
 - Upload UI arrives with the upload endpoint in Phase 3.
+
+## Hardening before Phase 3
+
+- [x] `GET /meetings/stats`: dashboard counts and total recorded time in one query (replaces three
+      list requests); "Recorded time" card shows real data once durations exist
+- [x] Daily purge of expired refresh tokens (`auth.purge_expired_refresh_tokens`, batched), Celery
+      beat process (native + Compose), index on `refresh_tokens.expires_at` (migration `b7d42e9a1c35`)
+- [x] Verified locally: 159 backend tests, 65 Vitest, 16 Playwright E2E; purge run through a real
+      worker; beat loads the schedule
+- [ ] CI (`.github/workflows/ci.yml`: backend, frontend, E2E, Docker Compose build + boot) — written
+      and YAML-checked; ticked after its first green run on GitHub (it is also the first execution
+      of the Compose stack)
 
 ## Phase 3 — Transcription engine
 ffprobe/ffmpeg validation & extraction, normalization, WhisperX + pyannote worker

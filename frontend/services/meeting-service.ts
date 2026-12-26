@@ -5,6 +5,7 @@ import type {
   MeetingCreateInput,
   MeetingListItem,
   MeetingListParams,
+  MeetingStats,
   MeetingUpdateInput,
 } from "@/types/meeting";
 
@@ -21,6 +22,11 @@ export function getMeetings(params: MeetingListParams = {}, signal?: AbortSignal
       sort_order: params.sort_order,
     },
   });
+}
+
+/** GET /meetings/stats — dashboard counts and total recorded time, computed in one query. */
+export function getMeetingStats(signal?: AbortSignal): Promise<MeetingStats> {
+  return apiData<MeetingStats>("/meetings/stats", { signal });
 }
 
 /** GET /meetings/{id} — 404 MEETING_NOT_FOUND for unknown ids and other users' meetings. */

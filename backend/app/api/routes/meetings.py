@@ -6,7 +6,14 @@ from fastapi import APIRouter, Query, Response, status
 from app.api.dependencies.auth import CurrentUser
 from app.api.dependencies.services import MeetingServiceDep
 from app.schemas.common import ApiResponse, Page, error_responses, ok
-from app.schemas.meeting import MeetingCreate, MeetingListItem, MeetingListParams, MeetingRead, MeetingUpdate
+from app.schemas.meeting import (
+    MeetingCreate,
+    MeetingListItem,
+    MeetingListParams,
+    MeetingRead,
+    MeetingStats,
+    MeetingUpdate,
+)
 
 router = APIRouter(prefix="/meetings", tags=["meetings"], responses=error_responses(401, 403))
 
@@ -22,7 +29,7 @@ _OWNERSHIP_NOTE = (
     status_code=status.HTTP_201_CREATED,
     summary="Create a meeting",
     description="Creates a meeting owned by the caller with status `pending`. Recordings are attached in a "
-    "later step (upload endpoint, Phase 2).",
+    "later step (upload endpoint, Phase 3).",
     responses=error_responses(422),
 )
 async def create_meeting(
@@ -46,6 +53,19 @@ async def list_meetings(
     params: Annotated[MeetingListParams, Query()], user: CurrentUser, meetings: MeetingServiceDep
 ) -> ApiResponse[Page[MeetingListItem]]:
     return ok(await meetings.list(user, params))
+
+
+# Registered before "/{meeting_id}" so "stats" is never parsed as a meeting id.
+@router.get(
+    "/stats",
+    response_model=ApiResponse[MeetingStats],
+    summary="Dashboard statistics for your meetings",
+    description="Counts of all, completed, in-progress and failed meetings, plus the total recorded duration "
+    "in seconds, computed in one query over the caller's meetings only. `in_progress` covers every status from "
+    "`uploading` through `summarizing`.",
+)
+async def meeting_stats(user: CurrentUser, meetings: MeetingServiceDep) -> ApiResponse[MeetingStats]:
+    return ok(await meetings.stats(user))
 
 
 @router.get(

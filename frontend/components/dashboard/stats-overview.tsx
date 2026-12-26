@@ -5,35 +5,39 @@ import { CheckCircle2, Clock, ListVideo, Loader } from "lucide-react";
 import { StatsCard } from "@/components/dashboard/stats-card";
 import { ErrorState } from "@/components/shared/states";
 import { useMeetingStats } from "@/hooks/use-meetings";
+import { formatDuration } from "@/lib/format";
 
 /**
- * Counts come from real list totals (`GET /meetings?page_size=1&status=…`). Total recording
- * duration needs an aggregate the API doesn't offer yet (and no recording has a duration
- * until processing exists), so it is shown as unavailable rather than invented.
+ * Counts and total recorded time come from one aggregate request (`GET /meetings/stats`).
+ * Until some recording has been processed there is no duration to add up, so recorded time
+ * is shown as unavailable rather than as "0s".
  */
 export function StatsOverview() {
-  const stats = useMeetingStats();
+  const { data: stats, isPending, isError, error, refetch } = useMeetingStats();
 
-  if (stats.isError && stats.total === undefined) {
-    return <ErrorState error={stats.error} onRetry={() => void stats.refetch()} title="Couldn't load statistics" />;
+  if (isError && !stats) {
+    return <ErrorState error={error} onRetry={() => void refetch()} title="Couldn't load statistics" />;
   }
+
+  const recordedSeconds = stats?.total_duration_seconds ?? 0;
 
   return (
     <section aria-label="Statistics" className="grid grid-cols-2 gap-3 lg:grid-cols-4">
-      <StatsCard label="Total meetings" icon={ListVideo} value={stats.total} loading={stats.isPending} />
-      <StatsCard label="Completed" icon={CheckCircle2} value={stats.completed} loading={stats.isPending} />
+      <StatsCard label="Total meetings" icon={ListVideo} value={stats?.total} loading={isPending} />
+      <StatsCard label="Completed" icon={CheckCircle2} value={stats?.completed} loading={isPending} />
       <StatsCard
         label="Processing"
         icon={Loader}
-        value={stats.inProgress}
-        loading={stats.isPending}
+        value={stats?.in_progress}
+        loading={isPending}
         hint="Queued or in the pipeline"
       />
       <StatsCard
         label="Recorded time"
         icon={Clock}
-        value={<span className="text-muted-foreground">—</span>}
-        hint="Available once recordings are processed"
+        loading={isPending}
+        value={recordedSeconds > 0 ? formatDuration(recordedSeconds) : <span className="text-muted-foreground">—</span>}
+        hint={recordedSeconds > 0 ? "Across all recordings" : "Available once recordings are processed"}
       />
     </section>
   );

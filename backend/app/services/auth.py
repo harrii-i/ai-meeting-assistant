@@ -28,6 +28,9 @@ logger = logging.getLogger(__name__)
 # (e.g. two tabs refreshing at once) rather than theft.
 REUSE_GRACE_PERIOD = timedelta(seconds=10)
 
+# Rows deleted per transaction when purging expired refresh tokens.
+PURGE_BATCH_SIZE = 5000
+
 
 @dataclass(frozen=True, slots=True)
 class IssuedTokens:
@@ -137,6 +140,23 @@ class AuthService:
         await self.session.commit()
         logger.info("Password changed", extra={"user_id": str(user.id)})
         return AuthResult(user, tokens)
+
+    async def purge_expired_refresh_tokens(self, now: datetime, *, batch_size: int = PURGE_BATCH_SIZE) -> int:
+        """Delete every refresh token that expired before ``now``; returns how many were removed.
+
+        Every refresh inserts a new row and revokes the old one, so without this the table
+        grows without bound. Only *expired* tokens are deleted: a revoked token is kept until
+        its natural expiry, so replaying a rotated token still triggers reuse detection for as
+        long as that token could otherwise have been used. Deletes run in short, separately
+        committed batches so a large backlog never holds long locks.
+        """
+        removed = 0
+        while True:
+            deleted = await self.tokens.delete_expired(now, limit=batch_size)
+            await self.session.commit()
+            removed += deleted
+            if deleted < batch_size:
+                return removed
 
     async def _issue_tokens(self, user: User) -> tuple[IssuedTokens, RefreshToken]:
         settings = get_settings()

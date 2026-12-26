@@ -1,11 +1,12 @@
 import uuid
-from collections.abc import Sequence
+from collections.abc import Collection, Sequence
 from typing import Any
 
 from sqlalchemy import Select, delete, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models import ActionItem, Meeting, MeetingSummary, Speaker
+from app.models.enums import MeetingStatus
 from app.schemas.meeting import MeetingListParams, MeetingSortField, SortOrder
 
 SUMMARY_PREVIEW_CHARS = 280
@@ -82,6 +83,20 @@ class MeetingRepository:
         )
         rows = (await self.session.execute(stmt)).tuples().all()
         return rows, total
+
+    async def stats_for_user(
+        self, user_id: uuid.UUID, in_progress: Collection[MeetingStatus]
+    ) -> tuple[int, int, int, int, float]:
+        """(total, completed, in_progress, failed, total_duration_seconds) in a single scan."""
+        stmt = select(
+            func.count(),
+            func.count().filter(Meeting.status == MeetingStatus.COMPLETED),
+            func.count().filter(Meeting.status.in_(in_progress)),
+            func.count().filter(Meeting.status == MeetingStatus.FAILED),
+            func.coalesce(func.sum(Meeting.duration), 0.0),
+        ).where(Meeting.user_id == user_id)
+        total, completed, active, failed, duration = (await self.session.execute(stmt)).one()
+        return total, completed, active, failed, float(duration)
 
     async def delete(self, meeting: Meeting) -> None:
         # Child rows go via ON DELETE CASCADE in the database.

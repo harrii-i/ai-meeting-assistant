@@ -10,6 +10,7 @@ from app.core.database import SessionLocal
 from app.integrations.storage import StorageError, get_storage
 from app.models import Meeting, MeetingSummary, Speaker
 from app.models.enums import MeetingStatus
+from app.services.meeting import ACTIVE_STATUSES
 from app.workers.tasks import storage as storage_tasks
 from tests.integration.helpers import AuthedUser, data, error
 
@@ -220,6 +221,55 @@ async def test_list_includes_dashboard_aggregates(client: AsyncClient, alice: Au
     assert item["action_item_count"] == 0
     assert item["summary_preview"].startswith("We agreed to ship v2.")
     assert len(item["summary_preview"]) == 280
+
+
+# --- stats ---------------------------------------------------------------------------------------
+
+
+async def _set_duration(meeting_id: object, seconds: float) -> None:
+    async with SessionLocal() as s:
+        await s.execute(update(Meeting).where(Meeting.id == meeting_id).values(duration=seconds))
+        await s.commit()
+
+
+async def test_stats_for_a_new_user_are_zero(client: AsyncClient, alice: AuthedUser) -> None:
+    resp = await client.get(f"{API}/stats", headers=alice.headers)
+    assert resp.status_code == 200, resp.text
+    assert data(resp) == {"total": 0, "completed": 0, "in_progress": 0, "failed": 0, "total_duration_seconds": 0}
+
+
+async def test_stats_count_every_status_and_sum_durations(
+    client: AsyncClient, alice: AuthedUser, bob: AuthedUser
+) -> None:
+    # One meeting in every status: the in-progress count must cover exactly the pipeline statuses.
+    by_status: dict[MeetingStatus, str] = {}
+    for status in MeetingStatus:
+        meeting = await _create(client, alice, title=f"In {status.value}")
+        await _set_status(meeting["id"], status)
+        by_status[status] = meeting["id"]
+    await _set_duration(by_status[MeetingStatus.COMPLETED], 1800.5)
+    await _set_duration(by_status[MeetingStatus.FAILED], 600)
+
+    # Bob's meetings never leak into Alice's numbers.
+    bobs = await _create(client, bob, title="Bob's")
+    await _set_status(bobs["id"], MeetingStatus.COMPLETED)
+    await _set_duration(bobs["id"], 9999)
+
+    stats = data(await client.get(f"{API}/stats", headers=alice.headers))
+    assert stats == {
+        "total": len(MeetingStatus),
+        "completed": 1,
+        "in_progress": len(ACTIVE_STATUSES),
+        "failed": 1,
+        "total_duration_seconds": 2400.5,
+    }
+    assert data(await client.get(f"{API}/stats", headers=bob.headers))["total"] == 1
+
+
+async def test_stats_requires_authentication(client: AsyncClient) -> None:
+    resp = await client.get(f"{API}/stats")
+    assert resp.status_code == 401
+    assert error(resp)["code"] == "NOT_AUTHENTICATED"
 
 
 # --- update --------------------------------------------------------------------------------------

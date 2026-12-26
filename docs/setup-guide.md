@@ -50,6 +50,11 @@ python3 -m venv .venv
 cd backend
 .venv/bin/celery -A app.workers.celery_app:celery_app worker -Q default --loglevel=INFO
 
+# Celery beat — schedules periodic tasks such as the daily refresh-token purge (separate terminal;
+# optional in development, run exactly one in any shared deployment)
+cd backend
+.venv/bin/celery -A app.workers.celery_app:celery_app beat --loglevel=INFO
+
 # Frontend (separate terminal)
 cd frontend
 npm install
@@ -73,7 +78,8 @@ docker compose up --build
 | postgres | 5433 |
 | redis | 6380 |
 
-Migrations run automatically via the one-shot `migrate` service before the API and worker start.
+Migrations run automatically via the one-shot `migrate` service before the API, worker and beat
+(periodic-task scheduler) start.
 
 > **Verification status:** the compose file and Dockerfiles have been syntax-checked
 > but not yet executed — Docker was not available on the machine where Phase 0
@@ -89,6 +95,10 @@ cd backend && .venv/bin/python -c "from app.workers.tasks.system import ping; pr
 ```
 
 ## 4. Checks
+
+GitHub Actions (`.github/workflows/ci.yml`) runs all of the checks below on every pull request and
+push to `main`, in four parallel jobs: backend, frontend, end-to-end and Docker Compose (build and
+boot). To run them locally:
 
 ```bash
 # Backend (needs the dev Postgres on :5433 and Redis running — tests use real services)
