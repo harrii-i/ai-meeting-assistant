@@ -8,6 +8,7 @@ import { DeleteMeetingDialog } from "@/components/meetings/delete-meeting-dialog
 import { MeetingDialog } from "@/components/meetings/meeting-dialog";
 import { MeetingNotFound } from "@/components/meetings/meeting-not-found";
 import { MeetingOverview } from "@/components/meetings/meeting-overview";
+import { TranscriptView } from "@/components/meetings/transcript-view";
 import { PageHeader } from "@/components/shared/page-header";
 import { ErrorState } from "@/components/shared/states";
 import { StatusBadge } from "@/components/shared/status-badge";
@@ -15,13 +16,13 @@ import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { useMeeting } from "@/hooks/use-meetings";
+import { useProcessingStatus } from "@/hooks/use-processing";
 import { ROUTES } from "@/lib/constants";
 import { formatDate } from "@/lib/format";
 import { ApiError } from "@/services/api-client";
 
 /** Tabs reserved for later phases; shown disabled so the layout won't change when they arrive. */
 const FUTURE_TABS = [
-  { value: "transcript", label: "Transcript", icon: ScrollText },
   { value: "summary", label: "Summary", icon: FileText },
   { value: "action-items", label: "Action items", icon: ListChecks },
   { value: "chat", label: "AI chat", icon: Bot },
@@ -52,6 +53,9 @@ export function MeetingDetailView() {
   // can't trigger a refetch of a resource that no longer exists before we navigate away.
   const [removing, setRemoving] = useState(false);
   const { data: meeting, error, isPending, refetch } = useMeeting(meetingId, { enabled: !removing });
+  // Live processing updates (also keep the cached meeting's status current).
+  const { data: status } = useProcessingStatus(meetingId, meeting, { enabled: !removing });
+  const [tab, setTab] = useState("overview");
 
   if (error) {
     // 404: missing or someone else's; 422: not a valid id. Both are "not found" to the user.
@@ -60,6 +64,10 @@ export function MeetingDetailView() {
   }
   // Also covers the moment after deletion, when the query is disabled and emptied before navigation.
   if (isPending || !meeting) return <DetailSkeleton />;
+
+  const transcriptReady = meeting.status === "completed";
+  // A re-upload takes the transcript away: fall back to the overview.
+  const activeTab = tab === "transcript" && !transcriptReady ? "overview" : tab;
 
   return (
     <div className="space-y-6">
@@ -82,10 +90,17 @@ export function MeetingDetailView() {
           </>
         }
       />
-      <Tabs defaultValue="overview">
+      <Tabs value={activeTab} onValueChange={(value) => setTab(String(value))}>
         <div className="-mx-4 overflow-x-auto px-4 sm:mx-0 sm:px-0">
           <TabsList>
             <TabsTrigger value="overview">Overview</TabsTrigger>
+            <TabsTrigger
+              value="transcript"
+              disabled={!transcriptReady}
+              title={transcriptReady ? undefined : "Available once the recording is processed"}
+            >
+              <ScrollText aria-hidden /> Transcript
+            </TabsTrigger>
             {FUTURE_TABS.map(({ value, label, icon: Icon }) => (
               <TabsTrigger key={value} value={value} disabled title="Available in a later release">
                 <Icon aria-hidden /> {label}
@@ -94,8 +109,13 @@ export function MeetingDetailView() {
           </TabsList>
         </div>
         <TabsContent value="overview" className="pt-4">
-          <MeetingOverview meeting={meeting} />
+          <MeetingOverview meeting={meeting} status={status} onOpenTranscript={() => setTab("transcript")} />
         </TabsContent>
+        {transcriptReady && (
+          <TabsContent value="transcript" className="pt-4">
+            <TranscriptView meeting={meeting} />
+          </TabsContent>
+        )}
       </Tabs>
       <MeetingDialog mode="edit" meeting={meeting} open={editing} onOpenChange={setEditing} />
       <DeleteMeetingDialog

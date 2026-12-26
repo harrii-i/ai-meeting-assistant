@@ -16,5 +16,9 @@ export const queryKeys = {
     stats: () => [...queryKeys.meetings.all, "stats"] as const,
     details: () => [...queryKeys.meetings.all, "detail"] as const,
     detail: (id: string) => [...queryKeys.meetings.details(), id] as const,
+    // Nested under the detail key, so removing a deleted meeting's detail removes these too.
+    status: (id: string) => [...queryKeys.meetings.detail(id), "status"] as const,
+    transcript: (id: string) => [...queryKeys.meetings.detail(id), "transcript"] as const,
+    audio: (id: string) => [...queryKeys.meetings.detail(id), "audio"] as const,
   },
 };

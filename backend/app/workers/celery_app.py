@@ -14,12 +14,19 @@ settings = get_settings()
 
 # Task names the API enqueues by name (``send_task``), so it never imports worker code.
 PROCESS_MEETING_TASK = "transcription.process_meeting"
+# Running jobs older than the task time limit plus this grace are failed by the reaper.
+STUCK_JOB_GRACE_SECONDS = 15 * 60
 
 celery_app = Celery(
     "meeting_assistant",
     broker=settings.broker_url,
     backend=settings.result_backend,
-    include=["app.workers.tasks.system", "app.workers.tasks.storage", "app.workers.tasks.maintenance"],
+    include=[
+        "app.workers.tasks.system",
+        "app.workers.tasks.storage",
+        "app.workers.tasks.maintenance",
+        "app.workers.tasks.transcription",
+    ],
 )
 
 celery_app.conf.update(
@@ -36,6 +43,10 @@ celery_app.conf.update(
     task_soft_time_limit=settings.processing_task_time_limit_seconds - 60,
     result_expires=60 * 60 * 24,
     broker_connection_retry_on_startup=True,
+    # With acks_late, Redis re-delivers a task whose worker hasn't acknowledged it within the
+    # visibility timeout (default 1 h) — even if that worker is still running it. Transcriptions
+    # can run for hours, so the timeout must outlast the task time limit.
+    broker_transport_options={"visibility_timeout": settings.processing_task_time_limit_seconds + 30 * 60},
     task_default_queue="default",
     task_routes={
         "transcription.*": {"queue": "transcription"},
@@ -45,6 +56,10 @@ celery_app.conf.update(
         "purge-expired-refresh-tokens": {
             "task": "auth.purge_expired_refresh_tokens",
             "schedule": crontab(hour=3, minute=30),  # daily, UTC
+        },
+        "fail-stuck-processing-jobs": {
+            "task": "processing.fail_stuck_jobs",
+            "schedule": crontab(minute="*/15"),
         },
     },
 )

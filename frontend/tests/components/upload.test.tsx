@@ -92,7 +92,7 @@ describe("meeting page recording panel", () => {
     await user().upload(screen.getByLabelText("Recording"), audioFile());
     await user().click(screen.getByRole("button", { name: "Upload and transcribe" }));
 
-    expect(await screen.findByText("Your recording is being processed")).toBeInTheDocument();
+    expect(await screen.findByText("Processing your recording")).toBeInTheDocument();
     expect(screen.queryByText("Upload the recording")).not.toBeInTheDocument();
     expect(screen.getAllByText("Queued").length).toBeGreaterThan(0);
   });
@@ -104,12 +104,12 @@ describe("meeting page recording panel", () => {
     mockApi(() => ({ body: ok(current) }));
     const { unmount } = renderWithProviders(<MeetingDetailView />);
     expect(await screen.findByText("Upload the recording again")).toBeInTheDocument();
-    expect(screen.getByText("No audio track found")).toBeInTheDocument();
+    expect(screen.getByRole("alert")).toHaveTextContent("Processing failedNo audio track found");
     unmount();
 
     current = { ...queued, status: "transcribing" };
     renderWithProviders(<MeetingDetailView />);
-    expect(await screen.findByText("Your recording is being processed")).toBeInTheDocument();
+    expect(await screen.findByText("Processing your recording")).toBeInTheDocument();
     expect(screen.queryByLabelText("Recording")).not.toBeInTheDocument();
   });
 });

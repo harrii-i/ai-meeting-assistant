@@ -53,9 +53,10 @@ export const fail = (code: string, message = code, details: unknown = null) => (
   error: { code, message, details, request_id: "req-1" },
 });
 
-type Reply = { status?: number; body?: unknown } | Promise<never>;
+type Reply = { status?: number; body?: unknown } | Response | Promise<never>;
 export interface Call {
   method: string;
+  signal?: AbortSignal | null;
   url: URL;
   body: unknown;
   headers: Record<string, string>;
@@ -73,10 +74,11 @@ export function mockApi(handler: (call: Call) => Reply | undefined) {
       url: new URL(String(input)),
       body: init.body ? JSON.parse(String(init.body)) : undefined,
       headers: (init.headers ?? {}) as Record<string, string>,
+      signal: init.signal,
     };
     calls.push(call);
     const reply = handler(call);
-    if (reply instanceof Promise) return reply;
+    if (reply instanceof Promise || reply instanceof Response) return reply;
     if (!reply) throw new Error(`Unhandled request: ${call.method} ${call.url.pathname}${call.url.search}`);
     const status = reply.status ?? 200;
     return new Response(reply.body === undefined || status === 204 ? null : JSON.stringify(reply.body), {
@@ -86,6 +88,22 @@ export function mockApi(handler: (call: Call) => Reply | undefined) {
   });
   vi.stubGlobal("fetch", fetchMock);
   return calls;
+}
+
+/**
+ * A `text/event-stream` response that sends `events` and then stays open (like a live stream)
+ * unless `end` is set. Close an open one by aborting the request.
+ */
+export function sse(events: { event: string; data: unknown }[], { end = false, signal }: { end?: boolean; signal?: AbortSignal | null } = {}) {
+  const encoder = new TextEncoder();
+  const body = new ReadableStream<Uint8Array>({
+    start(controller) {
+      for (const { event, data } of events) controller.enqueue(encoder.encode(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`));
+      if (end) controller.close();
+      else signal?.addEventListener("abort", () => controller.error(new DOMException("Aborted", "AbortError")));
+    },
+  });
+  return new Response(body, { status: 200, headers: { "Content-Type": "text/event-stream" } });
 }
 
 export function createTestQueryClient() {

@@ -28,9 +28,17 @@ exclude = ["migrations/"]
 module = ["celery.*"]
 ignore_missing_imports = true
 
+# Worker-only speech packages (requirements-worker-ml.txt), imported lazily by app.processing.speech_models.
+[[tool.mypy.overrides]]
+module = ["whisperx.*", "numpy.*"]
+ignore_missing_imports = true
+
 [tool.pytest.ini_options]
 asyncio_mode = "auto"
 asyncio_default_fixture_loop_scope = "session"
 asyncio_default_test_loop_scope = "session"
 testpaths = ["tests"]
+# Real speech models are opt-in: `pytest -m ml` in the ML venv (tests/ml).
+addopts = "-m 'not ml'"
+markers = ["ml: needs the speech-model packages and downloads models (run with -m ml in .venv-ml)"]
 filterwarnings = ["error::DeprecationWarning:app.*"]

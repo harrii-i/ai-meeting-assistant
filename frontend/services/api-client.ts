@@ -228,6 +228,43 @@ export async function apiUpload<T>(path: string, form: FormData, options: Upload
 }
 
 // ---------------------------------------------------------------------------
+// Streams (server-sent events over fetch: EventSource can't send the Authorization header)
+// ---------------------------------------------------------------------------
+
+function openStream(path: string, token: string | null, signal?: AbortSignal): Promise<Response> {
+  const headers: Record<string, string> = { Accept: "text/event-stream" };
+  if (token) headers.Authorization = `Bearer ${token}`;
+  return fetch(`${config.apiUrl}${path}`, { headers, credentials: "include", cache: "no-store", signal }).catch(
+    (cause: unknown) => {
+      if (signal?.aborted) throw cause;
+      throw new ApiError(0, "NETWORK_ERROR", "Unable to reach the server. Check your connection.", cause);
+    },
+  );
+}
+
+/**
+ * Open a long-lived streaming GET and return the response, whose `body` the caller reads.
+ * No timeout (the stream stays open); cancel with `signal`. Refreshes an expired access token
+ * once, like `apiRequest`; error statuses become an `ApiError`.
+ */
+export async function apiStream(path: string, { signal }: { signal?: AbortSignal } = {}): Promise<Response> {
+  let response = await openStream(path, useAuthStore.getState().accessToken, signal);
+  if (!response.ok) {
+    let body = parseBody(await response.text());
+    if (isTokenExpired(response.status, body)) {
+      const fresh = await refreshAccessToken({ expireOnFailure: true });
+      if (fresh) {
+        response = await openStream(path, fresh, signal);
+        if (response.ok) return response;
+        body = parseBody(await response.text());
+      }
+    }
+    throw toApiError(response.status, body);
+  }
+  return response;
+}
+
+// ---------------------------------------------------------------------------
 // Session refresh (single-flight)
 // ---------------------------------------------------------------------------
 

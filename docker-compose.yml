@@ -12,6 +12,7 @@ x-backend-env: &backend-env
   LOCAL_STORAGE_PATH: /data/storage
   STORAGE_BACKEND: local
   MAX_UPLOAD_SIZE_MB: ${MAX_UPLOAD_SIZE_MB:-500}
+  TRANSCRIPTION_ENGINE: ${TRANSCRIPTION_ENGINE:-whisperx}
   WHISPER_MODEL: ${WHISPER_MODEL:-small}
   WHISPER_DEVICE: ${WHISPER_DEVICE:-cpu}
   WHISPER_COMPUTE_TYPE: ${WHISPER_COMPUTE_TYPE:-int8}
@@ -66,7 +67,6 @@ services:
       redis: { condition: service_healthy }
 
   # Default-queue Celery worker (lightweight tasks: exports, LLM calls, housekeeping).
-  # The GPU/CPU transcription worker is added as a separate service in Phase 3.
   worker:
     build: ./backend
     command: ["celery", "-A", "app.workers.celery_app:celery_app", "worker", "-Q", "default", "--loglevel=INFO", "--concurrency=${WORKER_CONCURRENCY:-2}"]
@@ -74,6 +74,19 @@ services:
     volumes: [storage:/data/storage]
     healthcheck:
       disable: true
+    depends_on:
+      migrate: { condition: service_completed_successfully }
+      redis: { condition: service_healthy }
+
+  # Transcription worker: FFmpeg (+ speech models from Phase 3.3), `transcription` queue, one recording
+  # at a time. Shares the storage volume with the API, which stores the uploads it reads.
+  transcription-worker:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile.worker
+    environment: *backend-env
+    # speech-models keeps downloaded model weights across restarts (several hundred MB per model).
+    volumes: [storage:/data/storage, speech-models:/models]
     depends_on:
       migrate: { condition: service_completed_successfully }
       redis: { condition: service_healthy }
@@ -102,3 +115,4 @@ volumes:
   postgres-data:
   redis-data:
   storage:
+  speech-models:

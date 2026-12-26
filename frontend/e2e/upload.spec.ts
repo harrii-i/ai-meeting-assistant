@@ -1,13 +1,8 @@
 import { expect, test } from "@playwright/test";
 
-import { createMeetingsViaApi, registerViaApi } from "./helpers";
+import { createMeetingsViaApi, registerViaApi, toneWav } from "./helpers";
 
-/** A tiny file with a valid MP3 signature (ID3 tag). Decoding is the worker's job, not the upload's. */
-const mp3 = (name = "Weekly_sync.mp3") => ({
-  name,
-  mimeType: "audio/mpeg",
-  buffer: Buffer.concat([Buffer.from("ID3\x04\x00\x00\x00\x00\x00\x00", "latin1"), Buffer.alloc(4096)]),
-});
+// These tests need the transcription worker running (TRANSCRIPTION_ENGINE=fake): see docs/setup-guide.md.
 
 test("upload a recording from the upload page", async ({ page }) => {
   await registerViaApi(page, "Uma Upload");
@@ -19,16 +14,16 @@ test("upload a recording from the upload page", async ({ page }) => {
   await page.getByLabel("Recording").setInputFiles({ name: "notes.txt", mimeType: "text/plain", buffer: Buffer.from("hi") });
   await expect(page.getByText(/Unsupported file type/)).toBeVisible();
 
-  await page.getByLabel("Recording").setInputFiles(mp3());
-  await expect(page.getByText("Weekly_sync.mp3")).toBeVisible();
+  await page.getByLabel("Recording").setInputFiles(toneWav("Weekly_sync.wav"));
+  await expect(page.getByText("Weekly_sync.wav")).toBeVisible();
   await expect(page.getByLabel("Title")).toHaveValue("Weekly sync");
   await page.getByRole("button", { name: "Upload and transcribe" }).click();
 
   await expect(page).toHaveURL(/\/meetings\/[0-9a-f-]{36}$/);
   await expect(page.getByRole("heading", { level: 1, name: "Weekly sync" })).toBeVisible();
-  await expect(page.getByText("Your recording is being processed")).toBeVisible();
-  await expect(page.getByText("Queued").first()).toBeVisible();
-  await expect(page.getByRole("tabpanel", { name: "Overview" }).getByText("Weekly_sync.mp3")).toBeVisible();
+  // The worker picks it up and the page follows along live, without a reload.
+  await expect(page.getByText("Transcript ready")).toBeVisible({ timeout: 30_000 });
+  await expect(page.getByRole("tabpanel", { name: "Overview" }).getByText("Weekly_sync.wav")).toBeVisible();
 
   // Back on the upload page, the form starts over (Next keeps the visited page mounted).
   await page.goBack();
@@ -47,8 +42,8 @@ test("upload a recording to an existing meeting, and the server's content check"
   await page.getByRole("button", { name: "Upload and transcribe" }).click();
   await expect(page.getByText("The file's contents don't match a .mp3 recording")).toBeVisible();
 
-  await page.getByLabel("Recording").setInputFiles(mp3("design-review.mp3"));
+  await page.getByLabel("Recording").setInputFiles(toneWav("design-review.wav"));
   await page.getByRole("button", { name: "Upload and transcribe" }).click();
-  await expect(page.getByText("Your recording is being processed")).toBeVisible();
-  await expect(page.getByRole("tabpanel", { name: "Overview" }).getByText("design-review.mp3")).toBeVisible();
+  await expect(page.getByText("Transcript ready")).toBeVisible({ timeout: 30_000 });
+  await expect(page.getByRole("tabpanel", { name: "Overview" }).getByText("design-review.wav")).toBeVisible();
 });

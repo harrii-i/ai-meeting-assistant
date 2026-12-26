@@ -62,6 +62,14 @@ class Settings(BaseSettings):
     max_upload_size_mb: int = Field(default=500, ge=1)
     max_recording_duration_minutes: int = Field(default=240, ge=1)
 
+    # Processing pipeline (transcription worker)
+    # "whisperx" = real speech recognition; "fake" = deterministic placeholder transcript for tests/E2E.
+    transcription_engine: Literal["whisperx", "fake"] = "whisperx"
+    ffmpeg_binary: str = "ffmpeg"
+    ffprobe_binary: str = "ffprobe"
+    # Scratch space for a job's intermediate files; a fresh subdirectory per run. Default: system temp.
+    processing_work_dir: Path | None = None
+
     # Speech recognition (used by the transcription worker — Phase 3)
     whisper_model: str = "small"
     whisper_device: Literal["cpu", "cuda"] = "cpu"

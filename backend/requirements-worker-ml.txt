@@ -1,0 +1,10 @@
+# Speech models for the transcription worker only (the API never imports them).
+# Install on top of requirements.txt. For CPU-only machines, take torch from the PyTorch CPU index
+# (much smaller than the default CUDA build):
+#   pip install --extra-index-url https://download.pytorch.org/whl/cpu -r requirements-worker-ml.txt
+# Python 3.10–3.13 (whisperx). Verified together: whisperx 3.8.6, pyannote.audio 4.2.0, torch 2.8.0.
+whisperx==3.8.6
+pyannote-audio==4.2.0
+faster-whisper==1.2.1
+torch==2.8.0
+torchaudio==2.8.0

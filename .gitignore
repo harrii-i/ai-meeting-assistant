@@ -1,7 +1,7 @@
 # Secrets
 .env
+.env.example
 .env.*
-!.env.example
 
 # Local data, recordings, exports, model weights
 .devdata/
@@ -28,6 +28,7 @@ huggingface/
 __pycache__/
 *.py[cod]
 .venv/
+.venv-ml/
 venv/
 .pytest_cache/
 .mypy_cache/
