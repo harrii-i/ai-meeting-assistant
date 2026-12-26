@@ -14,7 +14,7 @@ Related: [API](api-documentation.md) · [Database schema](database-schema.md) ·
 | 0 | Monorepo, FastAPI + Next.js skeletons, Postgres/Redis, Celery, Docker Compose | ✅ Built and verified |
 | 1 | Backend foundation: schema, auth, users, meetings, storage, tests | ✅ Built and verified (159 backend tests incl. later hardening) |
 | 2 | Frontend foundation: shell, auth, dashboard, meetings, settings | ✅ Built and verified (65 unit/component + 16 E2E tests) |
-| 3 | Upload, FFmpeg, WhisperX, alignment, diarization, worker | Next — planned in five slices ([plan](implementation-plan.md#phase-3--transcription-engine)); disk blocker resolved |
+| 3 | Upload, FFmpeg, WhisperX, alignment, diarization, worker, live status, transcript view | Built — all [five slices](implementation-plan.md#phase-3--transcription-engine), real WhisperX and pyannote verified locally; awaiting CI |
 | 4–8 | Playback, AI insights, chat, export, production readiness | Planned |
 
 ## 2. System overview
@@ -40,7 +40,7 @@ Related: [API](api-documentation.md) · [Database schema](database-schema.md) ·
                 └────────────┘  │         │
                                 │   ┌─────┴──────────────┬───────────────────────────┐
                                 │   ▼                    ▼                           │
-                                │ default worker      transcription worker (planned) │
+                                │ default worker      transcription worker           │
                                 └─ (housekeeping:     FFmpeg → WhisperX → alignment  │
                                     storage cleanup)  → pyannote → persist           │
                                         │                    │                       │
@@ -52,9 +52,9 @@ Related: [API](api-documentation.md) · [Database schema](database-schema.md) ·
 |---|---|---|---|
 | Frontend | `frontend/` | Next.js standalone server | UI, session handling, all user workflows |
 | API | `backend/app` | `uvicorn app.main:app` | Auth, authorization, CRUD, validation, job orchestration (planned) |
-| Default worker | `backend/app/workers` | `celery -A app.workers.celery_app:celery_app worker -Q default` | Housekeeping (deferred storage cleanup, refresh-token purge, ping) |
+| Default worker | `backend/app/workers` | `celery -A app.workers.celery_app:celery_app worker -Q default` | Housekeeping (deferred storage cleanup, refresh-token purge, stuck-job reaper, ping) |
 | Beat | `backend/app/workers/celery_app.py` | `celery -A app.workers.celery_app:celery_app beat` (exactly one) | Schedules periodic tasks onto the default queue |
-| Transcription worker | planned | separate process/image, `-Q transcription` | Heavy ML inference, never imported by the API |
+| Transcription worker | `backend/app/processing`, `Dockerfile.worker` | `celery … worker -Q transcription --concurrency=1` (image with FFmpeg) | Runs the processing pipeline; speech models from 3.3, never imported by the API |
 | PostgreSQL | — | 14+ (dev cluster in `.devdata/`) | Source of truth for all application state |
 | Redis | — | 6+ | Celery broker/results, auth rate limiting |
 | Storage | `backend/app/integrations/storage` | in-process library | Recordings and derived files, addressed by keys |
@@ -128,7 +128,8 @@ backend/tests/integration/   real PostgreSQL + Redis: auth, users, meetings, dat
   `user_id`, `is_active`, storage paths) cannot be set through a payload.
 - ORM relationships are `lazy="raise"`: async code must load them explicitly (`selectinload`).
 - The schema is managed only by Alembic, never by `create_all()`.
-- ML code will live only in the transcription worker; the API image has no torch/WhisperX.
+- ML code lives only in the transcription worker (`app/processing/speech_models.py`, imported on
+  first use); the API image and the test venv have no torch/WhisperX.
 
 ### 4.2 Request lifecycle
 
@@ -186,6 +187,7 @@ summarizing, completed, failed, cancelled`. Full column reference:
 | Password change | Verifies the current password, revokes every refresh token, issues a new session for the caller. |
 | Login privacy | Unknown email, wrong password and deactivated account all return the same `INVALID_CREDENTIALS`, and a hash is always verified (timing-equalized). |
 | Rate limiting | Register, login, refresh and password change: 10 requests / 60 s per client IP (Redis fixed window; fails open if Redis is down). |
+| Media tokens | `<audio>` can't send an `Authorization` header, so `POST /meetings/{id}/audio-url` returns a URL with a JWT (`type=media`, claims `sub` + `mid`, 1 h) in the query string. It only plays that meeting's audio, and the owner must still be active. Query strings would put tokens in access logs, so the API image runs uvicorn with `--no-access-log` and relies on the app's `app.access` log, which records the path without the query. |
 | Authorization | Every meeting operation is scoped to the owner. Another user's meeting returns `404 MEETING_NOT_FOUND`, identical to a non-existent id. |
 | Dependencies | `get_current_user` (valid token, user exists) → `get_current_active_user` (`403 ACCOUNT_INACTIVE`). Expired tokens return a distinct `ACCESS_TOKEN_EXPIRED` so clients know to refresh. |
 
@@ -198,6 +200,8 @@ summarizing, completed, failed, cancelled`. Full column reference:
 | Users | `GET`/`PATCH /users/me`, `POST /users/me/password` |
 | Meetings | `POST /meetings`, `GET /meetings` (page, page_size ≤ 100, search, repeated status, sort_by, sort_order), `GET /meetings/stats`, `GET`/`PATCH`/`DELETE /meetings/{id}` |
 | Recordings | `POST /meetings/{id}/upload` (multipart; signature-checked; creates a processing job and queues `transcription.process_meeting`) |
+| Processing | `GET /meetings/{id}/status`, `GET /meetings/{id}/events` (SSE), `POST /meetings/{id}/retry`, `POST /meetings/{id}/cancel` |
+| Transcript | `GET /meetings/{id}/transcript`, `GET /meetings/{id}/speakers`, `POST /meetings/{id}/audio-url`, `GET /meetings/{id}/audio?token=` (Range) |
 
 Responses use `{success, data, message}`; errors use stable `UPPER_SNAKE_CASE` codes. Details
 and examples: [api-documentation.md](api-documentation.md).
@@ -212,24 +216,75 @@ and examples: [api-documentation.md](api-documentation.md).
 - Objects are addressed by **keys** (`meetings/<meeting_id>/…`), never absolute paths, so
   database rows stay portable to S3-compatible storage. Keys are validated against path
   traversal, with a second resolved-path check against symlink escapes.
-- Nothing in storage is served statically. A planned authenticated, Range-capable streaming
-  endpoint will serve audio (Phase 3/4).
+- Nothing in storage is served statically. The processed audio is streamed by
+  `GET /meetings/{id}/audio` (Range requests, media token), never the original upload.
 
 ### 4.7 Background processing
 
 - Celery app `meeting_assistant`, JSON serialization, `acks_late` +
   `reject_on_worker_lost` (redelivery if a worker dies), prefetch 1, time limits from settings.
-- Queues: `default` (running) and `transcription` (tasks named `transcription.*`; the API enqueues
-  `transcription.process_meeting` by name on upload; the worker that consumes it is planned).
+- Queues: `default` and `transcription` (tasks named `transcription.*`). The API enqueues
+  `transcription.process_meeting` by name (`send_task`) on upload and retry, so it never imports
+  worker code. Redis `visibility_timeout` is set above the task time limit: with `acks_late`, a
+  shorter one would re-deliver long transcriptions to a second worker while the first still runs.
 - Tasks today: `system.ping` (connectivity check), `storage.delete_prefix` (retrying cleanup
   used when inline file deletion fails, with exponential backoff and up to 10 retries) and
   `auth.purge_expired_refresh_tokens` (deletes expired refresh tokens in batches of 5,000; revoked
   tokens are kept until they expire so replay detection still works).
+- `processing.fail_stuck_jobs` (every 15 min): fails jobs still `running` more than the task time
+  limit + 15 min after their attempt started — their worker died without recording it. Rows a live
+  worker has locked are skipped.
 - Periodic tasks are scheduled by a single `celery beat` process (`beat_schedule` in
   `celery_app.py`): the token purge runs daily at 03:30 UTC.
+
+### 4.7.1 Processing pipeline
+
+`transcription.process_meeting(job_id)` runs `app.processing.pipeline.JobRunner`:
+
+| Stage | Meeting status | What happens |
+|---|---|---|
+| `validating` | `processing` | ffprobe: has an audio stream, duration > 0 and ≤ `MAX_RECORDING_DURATION_MINUTES`; stores `duration` |
+| `extracting_audio` | `processing` | ffmpeg: first audio track → 16 kHz mono 16-bit WAV (video dropped) |
+| `normalizing` | `processing` | Peak level ≤ −60 dBFS → fails as silent; quiet audio raised to a −1 dBFS peak (≤ +30 dB); stored as `meetings/<id>/processed/<run_id>.wav` (one file per run, so a stopped run never touches another's audio) |
+| `transcribing` | `transcribing` | Speech engine; stores the (detected or requested) `language` |
+| `aligning` | `aligning` | Word timestamps; `skipped` (segments kept, no words) when the language has no alignment model |
+| `diarizing` | `diarizing` | Speaker labels; one expected speaker labels everything without a model; `skipped` (with a reason) when no Hugging Face token is set or the model can't load |
+| `persisting` | (unchanged) | Replaces segments, words and speakers and completes job + meeting, in one transaction |
+
+- **Engines** sit behind `SpeechEngine` / `Diarizer` protocols (`app/processing/engines.py`).
+  `TRANSCRIPTION_ENGINE=fake` gives a deterministic placeholder transcript (tests, E2E).
+  `whisperx` (`app/processing/speech_models.py`) runs faster-whisper with VAD batching, then
+  wav2vec2 alignment; pyannote `speaker-diarization-community-1` runs when `HUGGINGFACE_TOKEN` is
+  set. Models load on first use and stay cached in the worker process (one job at a time). The
+  weights are downloaded into `HF_HOME` / `TORCH_HOME` / `NLTK_DATA` (`/models`, a volume in
+  Compose). Without the packages installed, the job fails with "Speech recognition isn't
+  available on this server."
+- **Speakers** are assigned per segment, to whoever talks most during it (nearest turn if none
+  overlaps), and renumbered by first appearance: `SPEAKER_00` is "Speaker 1".
+- **Optional stages** (alignment, diarization) raise `StageSkippedError`; the job continues and
+  the stage is recorded as `skipped` with a user-facing `reason`.
+- **Job ownership.** A run claims the job by writing a fresh `run_id` into `processing_jobs.details`.
+  Before and after every stage it locks the meeting and job rows and checks the job is still
+  `running` under that `run_id`; otherwise (cancelled, meeting deleted, or a redelivered run took
+  over) it stops without writing and removes any file it stored but didn't record.
+- **No long transactions.** FFmpeg and the engines run with no transaction open.
+- **Restart.** A redelivered job reuses the stored normalized audio; transcription runs again.
+- **Failures.** Expected ones (no audio, silent, unreadable, too long) give a specific
+  `processing_error`; anything else a generic one, with the exception kept on the job. No automatic
+  retries — `POST /meetings/{id}/retry`.
+- **Cancellation** is cooperative: the API marks the job `cancelled`; the worker notices at the next
+  stage boundary, so a stage under way finishes but nothing it produced is kept.
+- **Lock order** everywhere (API and worker): meeting row, then job row.
+- `details.stages` records each stage's state, duration and facts (format, peak level, gain,
+  segment counts); `GET /meetings/{id}/status` reports it.
+- **Live status.** After every change the worker publishes a small notice on Redis channel
+  `meeting-events:<id>`. `GET /meetings/{id}/events` subscribes first, then re-reads the status
+  from the database on each notice and every 15 s (a lost notice costs one heartbeat), sends
+  `status` events only when something changed, and ends once processing settles (`deleted` if
+  the meeting is removed). Upload, retry and cancel publish too.
 - Tasks that touch the database run `asyncio.run` per task, so they use
-  `core.database.standalone_session()` (a private, unpooled engine) instead of the API's pooled
-  engine, whose connections are bound to one event loop.
+  `core.database.standalone_session()` / `standalone_sessionmaker()` (a private, unpooled engine)
+  instead of the API's pooled engine, whose connections are bound to one event loop.
 
 ### 4.8 Data deletion policy
 
@@ -309,13 +364,18 @@ logout         ──► POST /auth/logout ──► clear session and the whole
 ### 5.4 State and data fetching
 
 - **Server data lives only in TanStack Query.** Hierarchical keys (`lib/query-keys.ts`):
-  `["meetings", "list", params]`, `["meetings", "count", statuses]`, `["meetings", "detail", id]`,
-  `["user", "me"]`. Mutations write the detail cache and invalidate list/count queries; deleting
+  `["meetings", "list", params]`, `["meetings", "count", statuses]`, `["meetings", "detail", id]`
+  (with `…, "status"`, `"transcript"` and `"audio"` nested under it), `["user", "me"]`. Mutations write the detail cache and invalidate list/count queries; deleting
   removes the detail entry (the detail view stops observing first, so nothing refetches a
   deleted meeting).
 - 4xx errors are not retried; network/5xx errors get two retries.
 - **Zustand** holds only `{status, accessToken, sessionExpired}`.
 - **URL** holds meeting-list filters, so they survive reloads and back/forward.
+- **Live processing** (`hooks/use-processing.ts`): while a meeting is in the pipeline, the detail
+  page reads `GET /meetings/{id}/events` with `fetch` (`apiStream`: Bearer header, one refresh on
+  `ACCESS_TOKEN_EXPIRED`) and copies each status into the status and meeting caches. A dropped
+  stream reconnects with backoff (2 s, 4 s, … ≤ 10 s); after three failures it polls
+  `GET /status` every 3 s. When processing settles, the meeting, lists and stats are refreshed.
 - Dashboard statistics come from one `GET /meetings/stats` request (key `["meetings", "stats"]`,
   invalidated by every meeting mutation). "Recorded time" shows the summed duration, or "—" until
   a recording has been processed.
@@ -344,16 +404,18 @@ logout         ──► POST /auth/logout ──► clear session and the whole
 All settings come from environment variables (root `.env`, documented in `.env.example`).
 The backend refuses to start without a `SECRET_KEY` of at least 32 characters, and requires
 `REFRESH_COOKIE_SECURE=true` in production. `NEXT_PUBLIC_API_URL` is baked into the frontend
-build. ML settings (`WHISPER_*`, `HUGGINGFACE_TOKEN`) already exist and are unused until Phase 3.
+build. Speech settings (`TRANSCRIPTION_ENGINE`, `WHISPER_*`, `HUGGINGFACE_TOKEN`) are read by the
+transcription worker only.
 
 ## 7. Quality and testing
 
 | Suite | Tool | Scope | Result |
 |---|---|---|---|
-| Backend unit | pytest | security, schemas, storage, cleanup task, recording formats | 95 pass |
-| Backend integration | pytest + real Postgres/Redis | auth, users, meetings, stats, ownership, DB constraints, migrations (up/down/up + `alembic check`), OpenAPI, token purge, recording upload | 125 pass |
-| Frontend unit/component | Vitest + Testing Library | API client (refresh, retry, timeout, uploads), validation, forms, guards, dashboard, meetings, upload, settings | 78 pass |
-| End-to-end | Playwright + real API on a disposable DB | auth flows, token refresh, cross-user access, CRUD, search/filter/sort/pagination, recording upload, settings, responsive | 18 pass |
+| Backend unit | pytest | security, schemas, storage, cleanup task, recording formats, speaker assignment, engine selection | 102 pass |
+| Backend integration | pytest + real Postgres/Redis | auth, users, meetings, stats, ownership, DB constraints, migrations (up/down/up + `alembic check`), OpenAPI, token purge, recording upload, processing pipeline (real FFmpeg, fake engine, skipped stages), status/retry/cancel, stuck-job reaper, live status events, transcript/speakers, audio streaming and media tokens | 159 pass |
+| Real speech models (opt-in) | pytest `-m ml` in `.venv-ml` | WhisperX transcription + alignment and pyannote speaker labels on a synthetic two-voice conversation (pyannote needs `HUGGINGFACE_TOKEN`) | 2 pass, local only |
+| Frontend unit/component | Vitest + Testing Library | API client (refresh, retry, timeout, uploads, streams), SSE parsing, validation, forms, guards, dashboard, meetings, upload, live progress, polling fallback, cancel/retry, transcript, settings | 87 pass |
+| End-to-end | Playwright + real API and a fake-engine worker on a disposable DB | auth flows, token refresh, cross-user access, CRUD, search/filter/sort/pagination, upload → live progress → transcript with playable audio, failure and retry, settings, responsive | 20 pass |
 | Static checks | ruff, mypy `--strict`, ESLint, tsc strict, `next build` | — | clean |
 
 Integration tests refuse to run against any database whose name doesn't end in `_test`.
@@ -361,7 +423,8 @@ Integration tests refuse to run against any database whose name doesn't end in `
 **CI** (`.github/workflows/ci.yml`) runs every suite above on each pull request and push to `main`,
 in four parallel jobs: backend (Postgres + Redis service containers), frontend, end-to-end (API on
 8020 and web on 3020, as in the setup guide) and Docker Compose (builds every image, boots the stack
-and checks that the API, frontend, worker and beat are up).
+and checks that the API, frontend, both workers and beat are up). The backend job installs FFmpeg so
+the pipeline tests run for real.
 
 ## 8. Key decisions
 
@@ -378,43 +441,18 @@ and checks that the API, frontend, worker and beat are up).
 | Client-side session in the frontend | The session cookie lives on the API origin; guards are UX, the API is the boundary |
 | Filters in the URL, server data in TanStack Query | Shareable/back-button-safe state; no duplicated server data |
 | Postgres full-text search before vector search | Covers search/retrieval without new infrastructure |
+| SSE read with `fetch`, DB as the source of truth | Bearer auth works; notices only say "look again", so none can be stale or out of order |
+| Media token in the audio URL | `<audio>` can't send headers; a short, meeting-scoped token beats a long-lived cookie |
 
-## 9. Phase 3 readiness
+## 9. Speech-model environment
 
-### Already in place
-
-- Tables `processing_jobs` (partial unique index: one active job per meeting), `speakers`,
-  `transcript_segments` (with full-text index) and `transcript_words` (nullable timestamps and
-  confidence, for words the aligner can't place).
-- Meeting statuses for every pipeline stage, and `processing_error` / `completed_at` columns.
-- Streaming, size-limited, atomic storage writes and per-meeting key prefixes.
-- Celery `transcription` queue routing; `MAX_UPLOAD_SIZE_MB`, `WHISPER_*` and
-  `HUGGINGFACE_TOKEN` settings.
-- Frontend status badges for every stage, an upload page placeholder, and disabled
-  Transcript/Summary/Action items/AI chat tabs on the meeting page.
-
-### Assessment (2026-11-07)
-
-| Item | Finding |
+| Item | Value |
 |---|---|
-| Hardware | Apple M2, 8 GB RAM, no CUDA → CPU inference, `int8`, `small` model as the practical default |
-| Python | 3.13 venv; WhisperX 3.8.6 supports 3.10–3.13 |
-| ML stack | WhisperX 3.8.6 pins `torch~=2.8.0` / `torchaudio~=2.8.0` and needs `pyannote-audio>=4.0` (4.0.7), which uses the gated `pyannote/speaker-diarization-community-1` and `torchcodec` (links against FFmpeg shared libraries) |
-| FFmpeg | Not installed (a full install with shared libraries is needed, not just a static binary) |
-| Hugging Face | No `HUGGINGFACE_TOKEN`; diarization needs a token and acceptance of the model's terms |
-| **Disk** | **2.7 GB free (99% full).** The ML stack + FFmpeg + models need ~3–4 GB. This is the blocker. |
-| Network | PyPI and Hugging Face reachable |
-
-### To resume Phase 3
-
-1. Free disk space (≥ 8 GB recommended for headroom).
-2. Install FFmpeg (`brew install ffmpeg`).
-3. For diarization: accept the terms of `pyannote/speaker-diarization-community-1` on Hugging
-   Face and set `HUGGINGFACE_TOKEN` in `.env`.
-4. Then build: upload endpoint with content-signature validation, media service (ffprobe /
-   ffmpeg), the WhisperX transcription service, Celery `process_meeting` with persisted job
-   state and run ids, the status/retry/cancel/transcript/speakers/audio-stream endpoints, and
-   the upload and processing UI.
+| Development machine | Apple M2, 8 GB RAM, no CUDA → CPU inference, `int8`, `small` model as the default |
+| Packages | `requirements-worker-ml.txt`: whisperx 3.8.6, faster-whisper 1.2.1, pyannote.audio 4.2.0, torch/torchaudio 2.8.0 (CPU wheels in the worker image). Python 3.10–3.13; local ML venv on 3.13, worker image on 3.12 |
+| FFmpeg | 9.1 (Homebrew) locally; Debian's package in the worker image |
+| Measured | 12 s two-voice clip: 3.4 s transcription + 0.5 s alignment with models loaded (about 0.3× real time); 45 s on the first run including downloads |
+| Model downloads | Whisper `small` and the wav2vec2 alignment model for the detected language, fetched on first use; pyannote additionally needs `HUGGINGFACE_TOKEN` and the model's terms accepted |
 
 ## 10. Known limitations (current)
 
@@ -424,4 +462,9 @@ and checks that the API, frontend, worker and beat are up).
 - Signed-in pages render on the client, so hard reloads show a brief loader.
 - Docker is not installed on the development machine; the Compose stack is built and booted only
   in CI.
-- Recording upload, transcription and everything after them are not built yet.
+- Speaker identification needs several seconds of speech per voice: on very short recordings two
+  voices can be merged into one speaker.
+- The transcription worker image (torch, WhisperX, pyannote) is large and is built only in CI.
+- Speakers are per segment: a segment where two people talk is labelled with the dominant one.
+- torchcodec can't load FFmpeg 9 on macOS. This is harmless because the worker passes audio to
+  pyannote in memory, and the Docker image's Debian FFmpeg is supported anyway.

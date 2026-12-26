@@ -94,7 +94,8 @@ the next starts.
 ### Prerequisites
 
 - [x] Disk space: 54 GB free (the blocker in the 2026-11-07 assessment is resolved)
-- [ ] FFmpeg with shared libraries: `brew install ffmpeg` (needed from slice 3.2)
+- [x] FFmpeg with shared libraries: `brew install ffmpeg` (9.1 installed. pyannote's
+      `torchcodec` can't load it, which doesn't matter: the worker passes audio in memory)
 - [ ] Hugging Face: accept the terms of `pyannote/speaker-diarization-community-1`, set
       `HUGGINGFACE_TOKEN` in `.env` (needed for slice 3.4 only)
 
@@ -129,49 +130,85 @@ the next starts.
       client incl. refresh and cancel, validation, form, meeting panel); 2 E2E. Verified locally:
       220 backend, 78 Vitest, 18 Playwright
 
-### 3.2 Processing engine (FFmpeg, no ML)
+### 3.2 Processing engine (FFmpeg, no ML) ✅
 
-- [ ] Transcription worker skeleton: `process_meeting` runs stages in order and records
-      `current_stage`, per-stage timings in `details`, `started_at` / `completed_at`
-- [ ] `validating`: ffprobe — has an audio stream, duration ≤ `MAX_RECORDING_DURATION_MINUTES`;
-      sets `meetings.duration` (lights up "Recorded time" on the dashboard)
-- [ ] `extracting_audio` + `normalizing`: ffmpeg → 16 kHz mono WAV at `meetings/<id>/processed/`
-- [ ] Stage → meeting status mapping (`processing` → `transcribing` → `aligning` → `diarizing` →
-      `completed`); failures set `failed` + a user-safe `processing_error`
-- [ ] `GET /meetings/{id}/status`, `POST /meetings/{id}/retry`, `POST /meetings/{id}/cancel`
-- [ ] Beat task that fails jobs stuck in `running` past the task time limit
-- [ ] `Dockerfile.worker` + `transcription-worker` Compose service; CI checks it is running
-- [ ] Tests with a fake transcriber: full pipeline, retry, cancel between stages, redelivered task,
-      corrupt and silent files, over-long recording
+- [x] Transcription worker: `transcription.process_meeting(job_id)` runs `JobRunner`
+      (`app/processing/pipeline.py`) — stages in order, `current_stage`, per-stage state, timings
+      and facts in `details.stages`, `started_at` (per attempt) / `completed_at`
+- [x] `validating`: ffprobe — has an audio stream, duration > 0 and ≤
+      `MAX_RECORDING_DURATION_MINUTES`; sets `meetings.duration` (lights up "Recorded time")
+- [x] `extracting_audio` + `normalizing`: ffmpeg → 16 kHz mono WAV at
+      `meetings/<id>/processed/<run_id>.wav`; silent recordings (peak ≤ −60 dBFS) fail; quiet ones are
+      raised to a −1 dBFS peak (≤ +30 dB)
+- [x] Stage → meeting status mapping; failures set `failed` + a user-safe `processing_error`
+      (specific for no audio / silent / unreadable / too long, generic otherwise)
+- [x] Speech engine and diarizer interfaces; `TRANSCRIPTION_ENGINE=fake` placeholder engine;
+      `persisting` replaces segments, words and speakers in one transaction (moved here from 3.3)
+- [x] Job ownership via `run_id` checked under row locks at every stage boundary: cancelled,
+      deleted or taken-over runs stop without writing; redelivered jobs reuse the normalized audio
+- [x] `GET /meetings/{id}/status`, `POST /meetings/{id}/retry`, `POST /meetings/{id}/cancel`
+- [x] Beat task `processing.fail_stuck_jobs` (every 15 min, skips rows a live worker holds)
+- [x] Redis `visibility_timeout` above the task time limit (otherwise long jobs are re-delivered
+      to a second worker after 1 h)
+- [x] `Dockerfile.worker` (FFmpeg) + `transcription-worker` Compose service; CI installs FFmpeg for
+      the backend job and checks the new container is running
+- [x] Tests: 25 integration with real FFmpeg on generated media — full pipeline, video input,
+      gain and its cap, no audio / corrupt / silent / too long, unavailable engine, unexpected
+      error, speaker labels, cancel mid-stage, cancelled while queued, duplicate delivery, crash +
+      redelivery, takeover, meeting deleted mid-run, status/retry/cancel rules, Celery task, reaper.
+      Verified locally: 245 backend tests; a real Celery worker processed an HTTP upload end to end
+- [ ] Verified in CI (Docker image build and boot of `transcription-worker` included)
 
-### 3.3 Transcription and alignment (WhisperX)
+### 3.3 Transcription and alignment (WhisperX) ✅
 
-- [ ] `requirements-worker-ml.txt` (WhisperX, CPU torch); separate local venv for the ML worker
-- [ ] `TranscriptionService` interface; WhisperX implementation (`WHISPER_MODEL`, `_DEVICE`,
-      `_COMPUTE_TYPE`), uses `requested_language` or detects and stores `meetings.language`
-- [ ] Alignment for word timestamps; words the aligner can't place keep `NULL` times
-- [ ] `persisting`: segments and words written in one transaction, replacing any earlier output
-      for the meeting (safe on retry)
-- [ ] `GET /meetings/{id}/transcript` (segments with words)
-- [ ] Local smoke test on a short fixture clip (`-m ml`); timing per minute of audio recorded here
+- [x] `requirements-worker-ml.txt` (whisperx 3.8.6, pyannote.audio 4.2.0, torch 2.8.0; CPU torch
+      in the worker image); separate local venv for the ML worker (`backend/.venv-ml`)
+- [x] Speech engine interface; WhisperX implementation (`WHISPER_MODEL`, `_DEVICE`,
+      `_COMPUTE_TYPE`), models loaded on first use and cached per worker process. Uses
+      `requested_language` or detects and stores `meetings.language`
+- [x] Alignment for word timestamps; words the aligner can't place keep `NULL` times. No
+      alignment model for the language (or it can't be downloaded) → stage skipped with a reason,
+      segments kept
+- [x] `GET /meetings/{id}/transcript` (segments with words)
+- [x] Local smoke test (`speech_models.WhisperXEngine` on a 12 s two-voice clip, Apple Silicon
+      CPU, `small`/`int8`): 3.4 s transcription + 0.5 s alignment with models loaded, about
+      0.3× real time. The first run took 45 s including model downloads. Output was correct,
+      including "$12,000" with word times.
 
-### 3.4 Diarization (pyannote)
+### 3.4 Diarization (pyannote) ✅
 
-- [ ] pyannote `speaker-diarization-community-1` with `expected_speakers` as a hint; skipped
-      with a logged reason when `HUGGINGFACE_TOKEN` is unset
-- [ ] Speakers assigned to words and segments; `speakers` rows created as "Speaker 1", "Speaker 2"…
-- [ ] `GET /meetings/{id}/speakers`
-- [ ] Tests: fake diarizer, no-token path, more speakers detected than expected
+- [x] pyannote `speaker-diarization-community-1`. `expected_speakers` is passed as the exact
+      speaker count, and 1 skips the model and labels everything as one speaker. Without
+      `HUGGINGFACE_TOKEN` the stage is skipped with a reason; a model that can't load (bad
+      token, terms not accepted) is also skipped, not failed
+- [x] Speakers assigned per segment by the most overlap, or the nearest turn when none overlaps.
+      Labels are renumbered by first appearance, so "Speaker 1" speaks first. Words carry no
+      speaker (no column).
+- [x] `GET /meetings/{id}/speakers`
+- [x] Tests: speaker assignment, engine selection, no-token path, model-load failure → skipped
+- [x] Real diarization verified (`pytest -m ml`, 2026-12-26): three turns from two synthetic
+      voices come out as Speaker 1 / Speaker 2 / Speaker 1. With only ~3.5 s of speech from a
+      voice, pyannote merged the two voices into one speaker, so very short recordings may get a
+      single speaker. torchcodec doesn't load against FFmpeg 9 on macOS, which is harmless because
+      audio is passed in memory
 
-### 3.5 Live status and processing UI
+### 3.5 Live status and processing UI ✅
 
-- [ ] Worker publishes stage events to Redis; `GET /meetings/{id}/events` (SSE, owner only)
-- [ ] Meeting page: stage progress, cancel and retry buttons, failure message; polling fallback
-- [ ] Transcript tab enabled with a read-only transcript (playback sync and editing are Phase 4)
-- [ ] `GET /meetings/{id}/audio`: authenticated streaming of the processed audio with `Range`
-      support
-- [ ] E2E: upload → progress → completed transcript (fake transcriber), cancel, retry
-- [ ] Docs: architecture, API, schema and setup guide (FFmpeg, Hugging Face, ML venv) updated
+- [x] Worker publishes a notice to Redis on every change; `GET /meetings/{id}/events` (SSE, owner
+      only) re-reads the database on each notice and every 15 s, and ends once processing settles
+- [x] Meeting page: live stage list, cancel and retry buttons, failure message. The stream is read
+      with fetch (to send the Authorization header), reconnects with backoff, and falls back to
+      polling every 3 s after three failures
+- [x] Transcript tab enabled with a read-only transcript, speakers, and audio; timestamps seek
+      (playback sync and editing are Phase 4)
+- [x] `GET /meetings/{id}/audio`: streaming of the processed audio with `Range` support. Access
+      is by a one-hour media token in the URL (`POST /audio-url`), because `<audio>` can't send
+      headers
+- [x] E2E: upload → live progress → transcript with playable audio (fake engine), failure and
+      retry. Cancel is covered by component and API tests, since the fake worker finishes too
+      fast to cancel from a browser
+- [x] Docs: architecture, API and setup guide (FFmpeg, Hugging Face, ML venv) updated
+- [ ] Verified in CI (e2e job now runs a fake-engine worker; the Docker job builds the ML image)
 
 ## Phase 4 — Interactive transcript
 Player, sync/highlight/auto-scroll, editing, speaker renaming, search, export.

@@ -9,11 +9,9 @@ The upload runs in three steps so a slow upload never holds a database transacti
    Only after the commit is the job enqueued and any replaced file deleted.
 """
 
-import asyncio
 import logging
 import uuid
 from collections.abc import AsyncIterator
-from datetime import UTC, datetime
 
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -22,18 +20,15 @@ from starlette.datastructures import UploadFile
 from app.core.config import Settings, get_settings
 from app.core.errors import (
     AppError,
-    ConflictError,
     LengthRequiredError,
     NotFoundError,
     PayloadTooLargeError,
-    ServiceUnavailableError,
     UnsupportedMediaTypeError,
 )
 from app.integrations.storage import ObjectTooLargeError, StorageBackend, StorageError, meeting_prefix
 from app.models import Meeting, ProcessingJob, User
-from app.models.enums import JobStatus, MeetingStatus
+from app.models.enums import MeetingStatus
 from app.repositories.meeting import MeetingRepository
-from app.repositories.processing_job import ProcessingJobRepository
 from app.services.media_formats import (
     ACCEPTED_EXTENSIONS,
     SIGNATURE_BYTES,
@@ -44,14 +39,13 @@ from app.services.media_formats import (
     sniff_container,
 )
 from app.services.meeting import ACTIVE_STATUSES
-from app.workers.celery_app import PROCESS_MEETING_TASK, celery_app
+from app.services.processing import ProcessingService, already_processed, processing_conflict
 
 logger = logging.getLogger(__name__)
 
 UPLOAD_CHUNK_BYTES = 1024 * 1024
 # Room for multipart boundaries and part headers on top of the file itself.
 MULTIPART_OVERHEAD_BYTES = 64 * 1024
-ENQUEUE_FAILED_MESSAGE = "Processing couldn't be started. Upload the recording again in a moment."
 
 
 class RecordingService:
@@ -60,7 +54,7 @@ class RecordingService:
         self.storage = storage
         self.settings = settings or get_settings()
         self.meetings = MeetingRepository(session)
-        self.jobs = ProcessingJobRepository(session)
+        self.processing = ProcessingService(session)
 
     @property
     def max_bytes(self) -> int:
@@ -128,7 +122,7 @@ class RecordingService:
         )
         for old_key in replaced:
             await self._discard(old_key)
-        await self._enqueue(meeting, job)
+        await self.processing.enqueue(meeting, job)
         return meeting
 
     async def _commit_upload(
@@ -145,42 +139,15 @@ class RecordingService:
         meeting.processed_audio_path = None
         meeting.duration = None
         meeting.language = None
-        meeting.processing_error = None
-        meeting.completed_at = None
-        meeting.status = MeetingStatus.QUEUED
 
-        job_id = uuid.uuid4()
-        job = ProcessingJob(id=job_id, meeting_id=meeting.id, task_id=str(job_id), status=JobStatus.QUEUED)
         try:
-            await self.jobs.add(job)
+            job = await self.processing.add_job(meeting)
         except IntegrityError:
             # The partial unique index allows one active job per meeting; the row lock and
             # state check above should make this unreachable.
-            raise self._processing_conflict() from None
+            raise processing_conflict() from None
         await self.session.commit()
         return meeting, job, replaced
-
-    async def _enqueue(self, meeting: Meeting, job: ProcessingJob) -> None:
-        try:
-            # retry=False: never block the request on an unreachable broker.
-            await asyncio.to_thread(
-                celery_app.send_task, PROCESS_MEETING_TASK, args=(str(job.id),), task_id=job.task_id, retry=False
-            )
-        except Exception:
-            logger.exception(
-                "Could not enqueue processing", extra={"meeting_id": str(meeting.id), "job_id": str(job.id)}
-            )
-            now = datetime.now(UTC)
-            job.status = JobStatus.FAILED
-            job.error_message = "Could not enqueue the processing task"
-            job.completed_at = now
-            meeting.status = MeetingStatus.FAILED
-            meeting.processing_error = ENQUEUE_FAILED_MESSAGE
-            await self.session.commit()
-            raise ServiceUnavailableError(
-                "The recording was saved, but processing couldn't be started. Try again in a moment.",
-                code="PROCESSING_UNAVAILABLE",
-            ) from None
 
     async def _get(self, user: User, meeting_id: uuid.UUID, *, for_update: bool = False) -> Meeting:
         meeting = await self.meetings.get_for_user(meeting_id, user.id, for_update=for_update)
@@ -189,17 +156,11 @@ class RecordingService:
         return meeting
 
     @staticmethod
-    def _processing_conflict() -> ConflictError:
-        return ConflictError("This meeting's recording is already being processed", code="MEETING_PROCESSING")
-
-    def _check_uploadable(self, meeting: Meeting) -> None:
+    def _check_uploadable(meeting: Meeting) -> None:
         if meeting.status in ACTIVE_STATUSES:
-            raise self._processing_conflict()
+            raise processing_conflict()
         if meeting.status is MeetingStatus.COMPLETED:
-            raise ConflictError(
-                "This meeting already has a processed recording. Create a new meeting for another recording.",
-                code="RECORDING_ALREADY_PROCESSED",
-            )
+            raise already_processed()
 
     async def _discard(self, key: str) -> None:
         try:

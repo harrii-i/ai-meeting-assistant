@@ -44,8 +44,8 @@ async def get_db_session() -> AsyncIterator[AsyncSession]:
 
 
 @asynccontextmanager
-async def standalone_session() -> AsyncIterator[AsyncSession]:
-    """A session on a private, unpooled engine, for code that runs its own event loop.
+async def standalone_sessionmaker() -> AsyncIterator[async_sessionmaker[AsyncSession]]:
+    """A session factory on a private, unpooled engine, for code that runs its own event loop.
 
     Celery tasks are synchronous and call ``asyncio.run`` once per task, so every task gets a
     fresh event loop. The shared ``engine``'s pooled asyncpg connections are bound to the loop
@@ -54,10 +54,16 @@ async def standalone_session() -> AsyncIterator[AsyncSession]:
     settings = get_settings()
     task_engine = create_async_engine(settings.database_url, echo=settings.database_echo, poolclass=NullPool)
     try:
-        async with async_sessionmaker(task_engine, expire_on_commit=False, autoflush=False)() as session:
-            yield session
+        yield async_sessionmaker(task_engine, expire_on_commit=False, autoflush=False)
     finally:
         await task_engine.dispose()
+
+
+@asynccontextmanager
+async def standalone_session() -> AsyncIterator[AsyncSession]:
+    """One session on a private engine (see ``standalone_sessionmaker``)."""
+    async with standalone_sessionmaker() as make_session, make_session() as session:
+        yield session
 
 
 async def check_database() -> None:

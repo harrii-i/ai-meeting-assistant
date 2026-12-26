@@ -125,6 +125,44 @@ def decode_access_token(token: str) -> uuid.UUID:
         raise TokenError("Invalid subject") from exc
 
 
+MEDIA_TOKEN_TTL = timedelta(hours=1)
+
+
+def create_media_token(user_id: uuid.UUID, meeting_id: uuid.UUID) -> tuple[str, datetime]:
+    """A short-lived token that lets the browser stream one meeting's audio.
+
+    ``<audio src>`` can't send an Authorization header, so the token travels in the URL. It is
+    scoped to a single meeting and grants nothing else. Returns (token, expires_at).
+    """
+    settings = get_settings()
+    now = datetime.now(UTC)
+    expires_at = now + MEDIA_TOKEN_TTL
+    payload = {"sub": str(user_id), "mid": str(meeting_id), "type": "media", "iat": now, "exp": expires_at}
+    return jwt.encode(payload, settings.secret_key, algorithm=settings.jwt_algorithm), expires_at
+
+
+def decode_media_token(token: str, meeting_id: uuid.UUID) -> uuid.UUID:
+    """Validate a media token for ``meeting_id`` and return the user id it was issued to."""
+    settings = get_settings()
+    try:
+        payload = jwt.decode(
+            token,
+            settings.secret_key,
+            algorithms=[settings.jwt_algorithm],
+            options={"require": ["exp", "iat", "sub", "type", "mid"]},
+        )
+    except jwt.ExpiredSignatureError as exc:
+        raise TokenExpiredError("Token expired") from exc
+    except jwt.PyJWTError as exc:
+        raise TokenError(str(exc)) from exc
+    if payload.get("type") != "media" or payload.get("mid") != str(meeting_id):
+        raise TokenError("Token not valid for this media")
+    try:
+        return uuid.UUID(payload["sub"])
+    except (ValueError, TypeError) as exc:
+        raise TokenError("Invalid subject") from exc
+
+
 def generate_refresh_token() -> str:
     """Opaque, high-entropy refresh token. Only its hash is stored."""
     return secrets.token_urlsafe(48)

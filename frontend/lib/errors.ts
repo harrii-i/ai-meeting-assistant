@@ -14,6 +14,12 @@ const MESSAGES: Record<string, string> = {
   ACCOUNT_INACTIVE: "This account has been deactivated.",
   MEETING_PROCESSING: "This meeting's recording is already being processed.",
   PROCESSING_UNAVAILABLE: "The recording was saved, but processing couldn't start. Please try again in a moment.",
+  NOTHING_TO_CANCEL: "Processing has already finished.",
+  NOTHING_TO_RETRY: "There's nothing to process again.",
+  RECORDING_REQUIRED: "Upload a recording first.",
+  RECORDING_ALREADY_PROCESSED: "This recording has already been transcribed.",
+  TRANSCRIPT_NOT_READY: "The transcript isn't ready yet.",
+  AUDIO_NOT_AVAILABLE: "The audio for this meeting isn't available.",
 };
 
 export function errorMessage(error: unknown, fallback = "Something went wrong. Please try again."): string {

@@ -38,7 +38,9 @@ function defaults(meeting?: Meeting): MeetingFormValues {
   return {
     title: meeting?.title ?? "",
     description: meeting?.description ?? "",
-    language: (meeting?.requested_language as MeetingFormValues["language"] | null) ?? "auto",
+    // The form validates `language` against its options even when the field is hidden (edit mode), and
+    // the API accepts any ISO 639 code, so a code the form doesn't offer must not block saving.
+    language: LANGUAGE_OPTIONS.find((o) => o.value === meeting?.requested_language)?.value ?? "auto",
   };
 }
 

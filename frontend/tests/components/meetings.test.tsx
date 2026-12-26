@@ -211,6 +211,29 @@ describe("meeting details", () => {
     expect(patch.body).toEqual({ title: "Board review (final)", description: null });
   });
 
+  it.each(["fi", "en-US"])("edits a meeting whose language (%s) isn't one of the form's options", async (code) => {
+    // The API accepts any ISO 639 code; the edit form doesn't show the language, so it mustn't block saving.
+    signIn();
+    const other = meeting({ title: "Helsinki sync", requested_language: code });
+    navigation.params = { meetingId: other.id };
+    let current = other;
+    const calls = mockApi(({ method, body }) => {
+      if (method === "PATCH") current = { ...current, ...(body as object) };
+      return { body: ok(current) };
+    });
+    renderWithProviders(<MeetingDetailView />);
+    await userEvent.click(await screen.findByRole("button", { name: "Edit" }));
+    const dialog = await screen.findByRole("dialog");
+    await userEvent.type(within(dialog).getByLabelText("Title"), " (notes)");
+    await userEvent.click(within(dialog).getByRole("button", { name: "Save changes" }));
+
+    expect(await screen.findByRole("heading", { level: 1, name: "Helsinki sync (notes)" })).toBeInTheDocument();
+    expect(calls.find((c) => c.method === "PATCH")?.body).toEqual({
+      title: "Helsinki sync (notes)",
+      description: other.description,
+    });
+  });
+
   it("deletes after confirmation and returns to the list", async () => {
     signIn();
     navigation.params = { meetingId: detail.id };

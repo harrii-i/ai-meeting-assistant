@@ -1,36 +1,73 @@
 "use client";
 
-import { CheckCircle2, Hourglass, Loader2, Upload } from "lucide-react";
+import { CheckCircle2, Hourglass, Loader2, ScrollText, Upload } from "lucide-react";
 import { useState } from "react";
 import { toast } from "sonner";
 
+import { CancelProcessingButton } from "@/components/meetings/processing-actions";
+import { ProcessingStages } from "@/components/meetings/processing-stages";
 import { RecordingPicker } from "@/components/meetings/recording-picker";
 import { UploadProgress } from "@/components/meetings/upload-progress";
 import { FormField } from "@/components/shared/form-field";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { useRecordingUpload } from "@/hooks/use-recording-upload";
-import { IN_PROGRESS_STATUSES, UPLOADABLE_STATUSES } from "@/lib/constants";
+import { IN_PROGRESS_STATUSES, STAGE_LABELS, UPLOADABLE_STATUSES } from "@/lib/constants";
 import { errorMessage, isAbortError } from "@/lib/errors";
 import { validateRecordingFile } from "@/lib/validations/recording";
 import type { Meeting } from "@/types/meeting";
+import type { ProcessingStatus } from "@/types/processing";
 
-/** The recording area of a meeting's overview: upload, waiting for processing, or done. */
-export function MeetingRecordingPanel({ meeting }: { meeting: Meeting }) {
+/** The recording area of a meeting's overview: upload, processing progress, or done. */
+export function MeetingRecordingPanel({
+  meeting,
+  status,
+  onOpenTranscript,
+}: {
+  meeting: Meeting;
+  /** Live processing status (stages); undefined while loading. */
+  status?: ProcessingStatus;
+  onOpenTranscript?: () => void;
+}) {
   if (UPLOADABLE_STATUSES.includes(meeting.status)) return <RecordingUploadCard meeting={meeting} />;
+  const stages = status?.job?.stages ?? [];
   if (IN_PROGRESS_STATUSES.includes(meeting.status)) {
     return (
-      <Notice icon={<Hourglass className="size-5" aria-hidden />} title="Your recording is being processed">
-        {meeting.status === "queued"
-          ? "It's in the queue and will be transcribed automatically. You can leave this page."
-          : "Transcription is under way. You can leave this page."}{" "}
-        The transcript will appear here when it’s ready.
-      </Notice>
+      <Card>
+        <CardHeader>
+          <CardTitle className="flex items-center gap-2">
+            <Hourglass className="size-4 text-primary" aria-hidden /> Processing your recording
+          </CardTitle>
+          <CardDescription>
+            {meeting.status === "queued"
+              ? "Waiting for a free worker. It starts automatically."
+              : "This page updates as each step finishes."}{" "}
+            You can leave this page; processing continues.
+          </CardDescription>
+        </CardHeader>
+        <CardContent className="space-y-4">
+          {stages.length > 0 && <ProcessingStages stages={stages} />}
+          <div className="flex justify-end">
+            <CancelProcessingButton meetingId={meeting.id} />
+          </div>
+        </CardContent>
+      </Card>
     );
   }
+  const skipped = stages.filter((s) => s.state === "skipped" && s.reason);
   return (
-    <Notice icon={<CheckCircle2 className="size-5" aria-hidden />} title="Recording processed">
-      The transcript, summary, action items and AI chat for this meeting will appear here.
+    <Notice icon={<CheckCircle2 className="size-5" aria-hidden />} title="Transcript ready">
+      The recording has been transcribed. A summary, action items and AI chat will follow in a later release.
+      {skipped.map((s) => (
+        <span key={s.stage} className="mt-1 block text-xs">
+          {STAGE_LABELS[s.stage]} was skipped: {s.reason}.
+        </span>
+      ))}
+      {onOpenTranscript && (
+        <Button className="mt-4" onClick={onOpenTranscript}>
+          <ScrollText aria-hidden /> View transcript
+        </Button>
+      )}
     </Notice>
   );
 }
@@ -40,7 +77,7 @@ function Notice({ icon, title, children }: { icon: React.ReactNode; title: strin
     <section className="flex flex-col items-center gap-3 rounded-xl border border-dashed px-6 py-12 text-center">
       <span className="flex size-11 items-center justify-center rounded-full bg-primary/10 text-primary">{icon}</span>
       <h2 className="font-medium">{title}</h2>
-      <p className="max-w-md text-sm text-muted-foreground">{children}</p>
+      <div className="max-w-md text-sm text-muted-foreground">{children}</div>
     </section>
   );
 }

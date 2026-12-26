@@ -11,7 +11,9 @@ Two supported ways to run the stack locally: **native** (no Docker) or **Docker 
 | PostgreSQL | 14+ | Native option only (`initdb`, `pg_ctl` on PATH) |
 | Redis | 6+ | Native option only |
 | Docker + Compose v2 | — | Docker option only |
-| ffmpeg | 6+ | Needed from Phase 3 (audio extraction) — not yet required |
+| FFmpeg (with `ffprobe`) | 6+ | Transcription worker and its tests (`brew install ffmpeg`); without it the pipeline tests are skipped |
+| Disk | ~5 GB free | Only for real speech recognition: the ML venv (~3 GB) plus model downloads (~1 GB for `small`) |
+| Hugging Face token | — | Only for speaker identification: see [Speech models](#speech-models-transcription-worker) |
 
 ## 1. Configure environment
 
@@ -50,6 +52,12 @@ python3 -m venv .venv
 cd backend
 .venv/bin/celery -A app.workers.celery_app:celery_app worker -Q default --loglevel=INFO
 
+# Transcription worker — processes uploaded recordings (separate terminal; needs FFmpeg).
+# Quick start: TRANSCRIPTION_ENGINE=fake in .env gives a placeholder transcript with the main venv.
+# Real speech recognition needs the ML venv: see "Speech models" below.
+cd backend
+.venv/bin/celery -A app.workers.celery_app:celery_app worker -Q transcription --concurrency=1 --loglevel=INFO
+
 # Celery beat — schedules periodic tasks such as the daily refresh-token purge (separate terminal;
 # optional in development, run exactly one in any shared deployment)
 cd backend
@@ -60,6 +68,35 @@ cd frontend
 npm install
 npm run dev -- -p 3000
 ```
+
+### Speech models (transcription worker)
+
+The API and the tests never import the speech packages, so they live in a separate venv used
+only by the transcription worker:
+
+```bash
+cd backend
+python3.13 -m venv .venv-ml          # Python 3.10–3.13 (WhisperX)
+.venv-ml/bin/pip install -r requirements-dev.txt -r requirements-worker-ml.txt
+
+# With TRANSCRIPTION_ENGINE=whisperx (the default) in .env:
+.venv-ml/bin/celery -A app.workers.celery_app:celery_app worker -Q transcription --concurrency=1 --loglevel=INFO
+```
+
+- **Models** download on the first job into the Hugging Face / torch caches (`~/.cache`): Whisper
+  `WHISPER_MODEL` (default `small`, ~500 MB) and the alignment model for the detected language.
+  On CPU use `WHISPER_COMPUTE_TYPE=int8`; with an NVIDIA GPU, `WHISPER_DEVICE=cuda` and
+  `float16`. Expect roughly 0.3× real time for `small` on an Apple M2 CPU.
+- **Speaker identification** needs a Hugging Face account: accept the terms of
+  [`pyannote/speaker-diarization-community-1`](https://huggingface.co/pyannote/speaker-diarization-community-1),
+  create a read token, and set `HUGGINGFACE_TOKEN` in `.env`. Without it, transcripts are
+  produced without speakers and the stage shows as skipped.
+- **Smoke test** (real models, macOS `say` voices): `.venv-ml/bin/pytest -m ml tests/ml`. It is
+  excluded from the normal test run.
+- **python.org Python on macOS** ships without CA certificates, so model downloads fail with
+  `CERTIFICATE_VERIFY_FAILED`. Run "Install Certificates.command" from the Python folder in
+  Applications, or `export SSL_CERT_FILE=$(.venv-ml/bin/python -m certifi)`.
+- A torchcodec warning about FFmpeg at startup is harmless: audio reaches pyannote in memory.
 
 Open http://localhost:3000 — you are sent to **Sign in**. Create an account on
 **Register**; you land on the dashboard. **Settings → System** shows the API as Healthy
@@ -79,7 +116,9 @@ docker compose up --build
 | redis | 6380 |
 
 Migrations run automatically via the one-shot `migrate` service before the API, worker and beat
-(periodic-task scheduler) start.
+(periodic-task scheduler) start. The `transcription-worker` image includes FFmpeg and the speech
+packages (CPU torch); downloaded models are kept in the `speech-models` volume. For a quick try
+without models, set `TRANSCRIPTION_ENGINE=fake` in `.env`.
 
 > **Verification status:** the compose file and Dockerfiles have been syntax-checked
 > but not yet executed — Docker was not available on the machine where Phase 0
@@ -132,11 +171,16 @@ DATABASE_URL=postgresql+asyncpg://postgres@localhost:5433/meeting_assistant_e2e 
 CORS_ORIGINS=http://localhost:3020 REDIS_URL=redis://localhost:6379/14 RATE_LIMIT_AUTH_REQUESTS=10000 \
   .venv/bin/uvicorn app.main:app --port 8020
 
-# 3. Frontend built against that API
+# 3. Transcription worker with the placeholder engine (needs FFmpeg; same database and Redis db)
+DATABASE_URL=postgresql+asyncpg://postgres@localhost:5433/meeting_assistant_e2e \
+REDIS_URL=redis://localhost:6379/14 TRANSCRIPTION_ENGINE=fake \
+  .venv/bin/celery -A app.workers.celery_app:celery_app worker -Q transcription --concurrency=1
+
+# 4. Frontend built against that API
 cd ../frontend
 NEXT_PUBLIC_API_URL=http://localhost:8020/api/v1 npm run build && npx next start -p 3020
 
-# 4. Run (PW_CHANNEL=chrome uses installed Chrome; otherwise `npx playwright install chromium` once)
+# 5. Run (PW_CHANNEL=chrome uses installed Chrome; otherwise `npx playwright install chromium` once)
 BASE_URL=http://localhost:3020 E2E_API_URL=http://localhost:8020/api/v1 PW_CHANNEL=chrome npm run test:e2e
 ```
 
@@ -160,5 +204,10 @@ http://localhost:8000/openapi.json. Migration commands: see
   must be *same-site* (e.g. `localhost:3000` + `localhost:8000`, or `app.example.com` +
   `api.example.com`); for cross-site deployments set `REFRESH_COOKIE_SAMESITE=none` and
   `REFRESH_COOKIE_SECURE=true` (HTTPS). Mixing `localhost` and `127.0.0.1` makes them cross-site.
+- **Processing fails with "Speech recognition isn't available on this server."** — the worker
+  runs in a venv without the speech packages. Start it from `.venv-ml`, or set
+  `TRANSCRIPTION_ENGINE=fake`.
+- **A meeting stays "Queued"** — no transcription worker is consuming the `transcription` queue
+  (it needs `-Q transcription`), or it uses a different `REDIS_URL` from the API.
 - **`429 Too many attempts`** while testing — auth endpoints are rate limited per IP
   (`RATE_LIMIT_AUTH_REQUESTS`, default 10/min).

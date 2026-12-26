@@ -45,6 +45,8 @@ jobs:
           cache: pip
           cache-dependency-path: backend/requirements*.txt
       - run: pip install -r requirements-dev.txt
+      - name: Install FFmpeg (the processing pipeline tests run it for real)
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends ffmpeg
       - name: Ruff
         run: ruff check . && ruff format --check .
       - name: Mypy (strict)
@@ -100,6 +102,8 @@ jobs:
       REDIS_URL: redis://localhost:6379/14
       CORS_ORIGINS: http://localhost:3020
       RATE_LIMIT_AUTH_REQUESTS: "10000" # the suite signs up many users from one IP
+      # The worker runs the real pipeline (FFmpeg) with a placeholder transcript instead of speech models.
+      TRANSCRIPTION_ENGINE: fake
       NEXT_PUBLIC_API_URL: http://localhost:8020/api/v1
       BASE_URL: http://localhost:3020
       E2E_API_URL: http://localhost:8020/api/v1
@@ -123,9 +127,14 @@ jobs:
         run: |
           pip install -r requirements.txt
           alembic upgrade head
-      - name: Start the API
+      - name: Install FFmpeg
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends ffmpeg
+      - name: Start the API and the transcription worker
         working-directory: backend
-        run: nohup uvicorn app.main:app --port 8020 > "$RUNNER_TEMP/api.log" 2>&1 &
+        run: |
+          nohup uvicorn app.main:app --port 8020 > "$RUNNER_TEMP/api.log" 2>&1 &
+          nohup celery -A app.workers.celery_app:celery_app worker -Q transcription --concurrency=1 \
+            --loglevel=INFO > "$RUNNER_TEMP/worker.log" 2>&1 &
 
       - name: Build and start the frontend
         working-directory: frontend
@@ -152,6 +161,7 @@ jobs:
         if: failure()
         run: |
           echo "::group::API log" && cat "$RUNNER_TEMP/api.log" && echo "::endgroup::"
+          echo "::group::Worker log" && cat "$RUNNER_TEMP/worker.log" && echo "::endgroup::"
           echo "::group::Frontend log" && cat "$RUNNER_TEMP/web.log" && echo "::endgroup::"
       - name: Upload Playwright traces
         if: failure()
@@ -188,7 +198,7 @@ jobs:
         run: |
           running="$(docker compose ps --status running --services)"
           echo "$running"
-          for service in backend worker beat frontend; do
+          for service in backend worker transcription-worker beat frontend; do
             echo "$running" | grep -qx "$service" || { echo "$service is not running"; exit 1; }
           done
       - name: Compose logs

@@ -21,6 +21,15 @@ export function formatDuration(seconds: number | null | undefined): string | nul
   return `${s}s`;
 }
 
+/** A media position: 65 → "1:05", 3725 → "1:02:05". */
+export function formatTimestamp(seconds: number): string {
+  const total = Math.max(0, Math.floor(seconds));
+  const h = Math.floor(total / 3600);
+  const m = Math.floor((total % 3600) / 60);
+  const s = String(total % 60).padStart(2, "0");
+  return h ? `${h}:${String(m).padStart(2, "0")}:${s}` : `${m}:${s}`;
+}
+
 export function formatFileSize(bytes: number | null | undefined): string | null {
   if (bytes == null) return null;
   const units = ["B", "KB", "MB", "GB"];

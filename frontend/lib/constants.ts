@@ -1,4 +1,5 @@
 import type { MeetingSortField, MeetingStatus, SortOrder } from "@/types/meeting";
+import type { ProcessingStage } from "@/types/processing";
 
 export const APP_NAME = "MeetScribe";
 
@@ -133,3 +134,14 @@ export function languageLabel(code: string | null): string {
   if (!code) return "Auto-detect";
   return LANGUAGE_OPTIONS.find((o) => o.value === code)?.label ?? code;
 }
+
+/** Labels for the processing pipeline's stages, as the user sees them. */
+export const STAGE_LABELS: Record<ProcessingStage, string> = {
+  validating: "Checking the file",
+  extracting_audio: "Extracting the audio",
+  normalizing: "Preparing the audio",
+  transcribing: "Transcribing",
+  aligning: "Timing each word",
+  diarizing: "Identifying speakers",
+  persisting: "Saving the transcript",
+};

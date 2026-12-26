@@ -54,11 +54,11 @@ sent a valid one) so errors can be matched to server logs.
 | Status | Codes |
 |---|---|
 | 400 | `BAD_REQUEST`, `INVALID_CURRENT_PASSWORD`, `PASSWORD_UNCHANGED` |
-| 401 | `NOT_AUTHENTICATED`, `INVALID_ACCESS_TOKEN`, `ACCESS_TOKEN_EXPIRED`, `ACCOUNT_UNAVAILABLE`, `INVALID_CREDENTIALS`, `REFRESH_TOKEN_MISSING`, `INVALID_REFRESH_TOKEN`, `REFRESH_TOKEN_REVOKED`, `REFRESH_TOKEN_EXPIRED` — all with `WWW-Authenticate: Bearer` |
+| 401 | `NOT_AUTHENTICATED`, `INVALID_ACCESS_TOKEN`, `ACCESS_TOKEN_EXPIRED`, `ACCOUNT_UNAVAILABLE`, `INVALID_CREDENTIALS`, `REFRESH_TOKEN_MISSING`, `INVALID_REFRESH_TOKEN`, `REFRESH_TOKEN_REVOKED`, `REFRESH_TOKEN_EXPIRED` — all with `WWW-Authenticate: Bearer`; `MEDIA_TOKEN_EXPIRED`, `INVALID_MEDIA_TOKEN` (audio links) |
 | 403 | `ACCOUNT_INACTIVE` |
-| 404 | `NOT_FOUND` (unknown route), `MEETING_NOT_FOUND` — also for meetings owned by another user |
+| 404 | `NOT_FOUND` (unknown route), `MEETING_NOT_FOUND` — also for meetings owned by another user; `AUDIO_NOT_AVAILABLE` |
 | 405 | `METHOD_NOT_ALLOWED` |
-| 409 | `EMAIL_ALREADY_REGISTERED`, `MEETING_PROCESSING` |
+| 409 | `EMAIL_ALREADY_REGISTERED`, `MEETING_PROCESSING`, `RECORDING_ALREADY_PROCESSED`, `RECORDING_REQUIRED`, `NOTHING_TO_RETRY`, `NOTHING_TO_CANCEL`, `TRANSCRIPT_NOT_READY` |
 | 422 | `VALIDATION_ERROR` — `details` is a list of `{loc, message, type}`; submitted values are never echoed |
 | 429 | `RATE_LIMITED` — with `Retry-After` header and `details.retry_after` |
 | 500 | `INTERNAL_SERVER_ERROR` |
@@ -162,6 +162,14 @@ path yields `422`.
 | PATCH | `/meetings/{meeting_id}` | 200 `MeetingRead` |
 | DELETE | `/meetings/{meeting_id}` | 204, no body |
 | POST | `/meetings/{meeting_id}/upload` | 202 `MeetingRead` (`status: "queued"`) |
+| GET | `/meetings/{meeting_id}/status` | 200 `ProcessingStatus` |
+| POST | `/meetings/{meeting_id}/retry` | 202 `MeetingRead` (`status: "queued"`) |
+| POST | `/meetings/{meeting_id}/cancel` | 200 `MeetingRead` (`status: "cancelled"`) |
+| GET | `/meetings/{meeting_id}/events` | 200 `text/event-stream` |
+| GET | `/meetings/{meeting_id}/transcript` | 200 `TranscriptRead` |
+| GET | `/meetings/{meeting_id}/speakers` | 200 `list[SpeakerRead]` |
+| POST | `/meetings/{meeting_id}/audio-url` | 200 `AudioUrlRead` |
+| GET | `/meetings/{meeting_id}/audio?token=…` | 200 / 206 `audio/wav` (no envelope) |
 
 **Create**
 
@@ -239,6 +247,102 @@ curl -X POST http://localhost:8000/api/v1/meetings/<id>/upload \
 | 422 | `VALIDATION_ERROR` | No `file` part (`loc: ["body", "file"]`) |
 | 503 | `PROCESSING_UNAVAILABLE` | Stored, but the task couldn't be queued; the meeting is `failed` and can be uploaded again |
 
+**Processing status** — `GET /api/v1/meetings/{meeting_id}/status`
+
+```json
+{
+  "meeting_id": "…", "status": "transcribing", "processing_error": null, "duration": 1834.2,
+  "job": {
+    "id": "…", "status": "running", "current_stage": "transcribing", "retry_count": 0, "attempts": 1,
+    "created_at": "…", "started_at": "…", "completed_at": null,
+    "stages": [
+      {"stage": "validating", "state": "completed", "seconds": 0.21},
+      {"stage": "extracting_audio", "state": "completed", "seconds": 8.4},
+      {"stage": "normalizing", "state": "completed", "seconds": 3.1},
+      {"stage": "transcribing", "state": "running", "seconds": null},
+      {"stage": "aligning", "state": "pending", "seconds": null},
+      {"stage": "diarizing", "state": "pending", "seconds": null, "reason": null},
+      {"stage": "persisting", "state": "pending", "seconds": null}
+    ]
+  }
+}
+```
+
+- `job` is the latest processing job (null before the first upload). Stage `state`: `pending`,
+  `running`, `completed`, `skipped` or `failed`. A skipped stage has a user-facing `reason`
+  (e.g. diarizing: "it isn't set up on this server"; aligning: "word timings aren't available
+  for language 'xx'"); `reason` is null otherwise.
+- `processing_error` is written for the user (e.g. "The recording has no audio track.",
+  "The recording seems to be silent.", "The recording is longer than the 240-minute limit.").
+- `attempts` > 1 means a worker restarted the job after another one stopped mid-way.
+
+**Retry** — `POST /api/v1/meetings/{meeting_id}/retry`: for a `failed` or `cancelled` meeting,
+queues a new job for the stored recording (`retry_count` + 1). `409 MEETING_PROCESSING` while
+processing, `409 RECORDING_ALREADY_PROCESSED` once completed, `409 RECORDING_REQUIRED` with no
+recording, `503 PROCESSING_UNAVAILABLE` if the job couldn't be queued.
+
+**Cancel** — `POST /api/v1/meetings/{meeting_id}/cancel`: stops queued or running processing; the
+meeting becomes `cancelled` (retry or re-upload later). A running worker stops at the next stage
+boundary and keeps nothing from the stage it was in. `409 NOTHING_TO_CANCEL` otherwise.
+
+**Live status** — `GET /api/v1/meetings/{meeting_id}/events` (server-sent events, Bearer auth like
+every other endpoint, so read it with `fetch` rather than `EventSource`):
+
+```text
+event: status
+data: {"meeting_id": "…", "status": "transcribing", "processing_error": null, "duration": 1834.2, "job": {…}}
+
+: keep-alive
+
+event: status
+data: {"meeting_id": "…", "status": "completed", …}
+```
+
+- The first event is the current status, then one `status` event per change (same body as
+  `GET /status`). A `: keep-alive` comment is sent every 15 s.
+- The stream ends after a settled status (`pending`, `completed`, `failed`, `cancelled`), or with
+  `event: deleted` if the meeting is deleted. If it ends any other way, reconnect; fall back to
+  polling `GET /status` if it keeps failing.
+- `404 MEETING_NOT_FOUND` for other users' meetings, before the stream starts.
+
+**Transcript** — `GET /api/v1/meetings/{meeting_id}/transcript` (`409 TRANSCRIPT_NOT_READY`
+unless the meeting is `completed`):
+
+```json
+{
+  "meeting_id": "…", "language": "en", "duration": 12.36,
+  "speakers": [{"id": "…", "speaker_identifier": "SPEAKER_00", "display_name": "Speaker 1"}],
+  "segments": [
+    {
+      "id": "…", "segment_index": 0, "start_time": 0.03, "end_time": 1.13,
+      "text": "Good morning everyone.", "confidence": 0.81, "speaker_id": "…",
+      "words": [
+        {"word": "Good", "start_time": 0.031, "end_time": 0.171, "confidence": 0.94},
+        {"word": "Q3", "start_time": null, "end_time": null, "confidence": null}
+      ]
+    }
+  ]
+}
+```
+
+- Segments are in order. `speaker_id` is null when speakers weren't identified. Word times are
+  null when the aligner couldn't place the word, and `words` is empty when the language has no
+  alignment model. Speakers are numbered by first appearance.
+
+**Speakers** — `GET /api/v1/meetings/{meeting_id}/speakers`: the `speakers` list above (empty
+before processing or without speaker identification).
+
+**Audio** — `<audio>` can't send an `Authorization` header, so playback takes two steps:
+
+1. `POST /api/v1/meetings/{meeting_id}/audio-url` →
+   `{"url": "https://…/api/v1/meetings/{id}/audio?token=…", "expires_at": "…"}`. The token is
+   valid for one hour and for this meeting only. `404 AUDIO_NOT_AVAILABLE` before processing has
+   produced audio.
+2. `GET` that URL, with no `Authorization` header needed. It returns the processed audio
+   (16 kHz mono WAV) as a file response that supports `Range` (`206` with `Content-Range`), so
+   players can seek. `401 MEDIA_TOKEN_EXPIRED` (fetch a new URL), `401 INVALID_MEDIA_TOKEN` (wrong
+   meeting, wrong token type or tampered), `403 ACCOUNT_INACTIVE`, `404` if the audio is gone.
+
 **`MeetingRead`**: `id, title, description, original_filename, file_size, duration, language,
 requested_language, expected_speakers, status, processing_error, has_recording, created_at,
 updated_at, completed_at`. Storage paths and the owner id are never exposed.
@@ -258,6 +362,7 @@ The web app calls the API only through `frontend/services/api-client.ts`:
 | `auth-service.ts` | `POST /auth/register`, `/auth/login`, `/auth/refresh`, `/auth/logout`; `GET /auth/me` |
 | `user-service.ts` | `GET`/`PATCH /users/me`, `POST /users/me/password` |
 | `meeting-service.ts` | `GET /meetings`, `GET /meetings/stats`, `POST /meetings`, `GET`/`PATCH`/`DELETE /meetings/{id}`, `POST /meetings/{id}/upload` |
+| `processing-service.ts` | `GET /meetings/{id}/status`, `GET /meetings/{id}/events` (stream), `POST /meetings/{id}/retry`, `/cancel`, `GET /meetings/{id}/transcript`, `POST /meetings/{id}/audio-url` |
 | `health.ts` | `GET /health` (Settings → System) |
 
 - Every request uses `credentials: "include"` (the refresh cookie) and a 15 s timeout.
@@ -266,8 +371,11 @@ The web app calls the API only through `frontend/services/api-client.ts`:
 - Dashboard statistics (counts and recorded time) come from one `GET /meetings/stats` request.
 - Uploads go through `apiUpload` (XMLHttpRequest, for upload progress): no timeout, cancellable,
   and the same one-time refresh on `ACCESS_TOKEN_EXPIRED`.
+- The live status stream goes through `apiStream` (`fetch` with the Bearer header, no timeout,
+  same one-time refresh) and `lib/sse.ts`; `hooks/use-processing.ts` reconnects and falls back to
+  polling.
 
 ## Coming in later phases
 
-Processing (`/status`, `/retry`, `/cancel`, SSE stream), transcripts, speakers, audio streaming
-(rest of Phase 3), summaries, action items, chat and export.
+Transcript editing and speaker renaming (Phase 4), summaries and action items (Phase 5), chat
+(Phase 6) and export (Phase 7).
