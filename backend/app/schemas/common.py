@@ -68,8 +68,12 @@ def error_responses(*status_codes: int) -> dict[int | str, dict[str, Any]]:
         403: "Account inactive or operation not permitted",
         404: "Resource not found (or not owned by the caller)",
         409: "Conflict with the current state of the resource",
+        411: "Content-Length header missing",
+        413: "Request body too large",
+        415: "Unsupported media type",
         422: "Request validation failed",
         429: "Rate limit exceeded",
+        503: "A required service is temporarily unavailable",
     }
     return {code: {"model": ErrorResponse, "description": descriptions.get(code, "Error")} for code in status_codes}
 

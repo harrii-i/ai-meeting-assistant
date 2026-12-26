@@ -11,7 +11,7 @@ item is implemented **and** verified.
 - [x] PostgreSQL + Redis connectivity (`/health` checks both for real)
 - [x] Celery app + default-queue worker (ping round-trip verified)
 - [x] Frontend page calling the backend (verified in Chrome via Playwright)
-- [x] Docker Compose + Dockerfiles (syntax-checked; **not executed** — Docker unavailable)
+- [x] Docker Compose + Dockerfiles (built and booted in CI since the hardening step)
 - [x] Setup documentation
 
 ## Phase 1 — Backend foundation ✅
@@ -39,7 +39,7 @@ Known limitations (accepted for Phase 1):
 - Access tokens can't be revoked before expiry (≤ 15 min) — standard for stateless JWTs.
 - No account deletion or email-change endpoint; accounts are deactivated via `is_active`.
 - Rate limiting is per client IP; behind a proxy it needs trusted `X-Forwarded-For` handling (Phase 8).
-- Docker Compose files are syntax-checked but not executed here (Docker unavailable).
+- ~~Docker Compose files are syntax-checked but not executed here~~ — now built and booted in CI.
 
 ## Phase 2 — Frontend foundation ✅
 
@@ -69,7 +69,7 @@ Known limitations:
   it shows real values once processing (Phase 3) fills in durations.
 - Upload UI arrives with the upload endpoint in Phase 3.
 
-## Hardening before Phase 3
+## Hardening before Phase 3 ✅
 
 - [x] `GET /meetings/stats`: dashboard counts and total recorded time in one query (replaces three
       list requests); "Recorded time" card shows real data once durations exist
@@ -77,13 +77,101 @@ Known limitations:
       beat process (native + Compose), index on `refresh_tokens.expires_at` (migration `b7d42e9a1c35`)
 - [x] Verified locally: 159 backend tests, 65 Vitest, 16 Playwright E2E; purge run through a real
       worker; beat loads the schedule
-- [ ] CI (`.github/workflows/ci.yml`: backend, frontend, E2E, Docker Compose build + boot) — written
-      and YAML-checked; ticked after its first green run on GitHub (it is also the first execution
-      of the Compose stack)
+- [x] CI (`.github/workflows/ci.yml`: backend, frontend, E2E, Docker Compose build + boot) — green
+      on GitHub (PR #2). Its first run caught a missing runtime dependency: kombu's Redis transport
+      imports `packaging`, which only dev installs had (via pytest), so the worker and beat
+      containers crashed on start; `packaging` is now in `requirements.txt`. This was also the first
+      real execution of the Compose stack.
 
 ## Phase 3 — Transcription engine
-ffprobe/ffmpeg validation & extraction, normalization, WhisperX + pyannote worker
-(separate image/queue), staged status, retries, cancellation, SSE status stream.
+
+Goal: upload a recording and get back a timestamped, speaker-labelled transcript, with live
+progress, cancel and retry. Out of scope: playback sync and editing (Phase 4), summaries (Phase 5).
+
+Built in five slices. Each one ships on its own branch, with tests and a green CI run, before
+the next starts.
+
+### Prerequisites
+
+- [x] Disk space: 54 GB free (the blocker in the 2026-11-07 assessment is resolved)
+- [ ] FFmpeg with shared libraries: `brew install ffmpeg` (needed from slice 3.2)
+- [ ] Hugging Face: accept the terms of `pyannote/speaker-diarization-community-1`, set
+      `HUGGINGFACE_TOKEN` in `.env` (needed for slice 3.4 only)
+
+### Decisions
+
+| Question | Decision | Why |
+|---|---|---|
+| Where ffprobe runs | In the worker (`validating` stage), not the API | Keeps FFmpeg out of the API image; the API checks size and file signature only |
+| Worker shape | One Celery task `process_meeting(job_id)` on the `transcription` queue, concurrency 1, models loaded once per process | 8 GB RAM, CPU only: one transcription at a time |
+| Stale or duplicate tasks | Every write checks that the job is still `running` and matches the task's `job_id`; redelivered tasks restart from the first unfinished stage | `acks_late` redelivers on worker loss; the partial unique index already blocks two active jobs |
+| Cancellation | Cooperative: the job is marked `cancelled`, the worker checks between stages and stops; plus a Celery revoke for queued tasks | Killing a process mid-inference can leave partial rows |
+| Live status | Worker publishes stage changes to Redis pub/sub; the API relays them as SSE; the browser reads the stream with `fetch` (not `EventSource`) | `EventSource` can't send the `Authorization` header and the access token lives in memory |
+| SSE fallback | Polling `GET /status` every 3 s when the stream drops | Proxies and sleeping laptops break long-lived connections |
+| No Hugging Face token | Diarization is skipped and the job still completes with unlabelled segments | Transcription is useful without speakers |
+| ML in CI | CI uses a fake transcriber/diarizer behind the same interface; a real-model smoke test on a short clip runs locally only (`pytest -m ml`) | Model downloads and CPU inference are too slow and heavy for every PR |
+| ML image | Separate `Dockerfile.worker` with CPU-only torch; the API image stays ML-free | Matches the queue split already in place |
+
+### 3.1 Upload ✅
+
+- [x] `POST /meetings/{id}/upload` (multipart, streamed through `storage.save` with the size limit);
+      allowed formats by extension, MIME type **and** file signature; replace allowed only when no
+      job is active (`pending`, `failed`, `cancelled`; `completed` → `409 RECORDING_ALREADY_PROCESSED`).
+      `Content-Length` checked before the body is read; no DB transaction held during the upload
+- [x] Creates a `processing_jobs` row and enqueues `transcription.process_meeting` by name after
+      commit; if enqueueing fails the job and meeting are marked failed and `503
+      PROCESSING_UNAVAILABLE` is returned. Meeting status `pending` → `queued`
+- [x] Upload page replaces the "coming soon" state: drag-and-drop, title (filled from the file
+      name), language, expected speakers; upload progress and cancel via `XMLHttpRequest`
+      (`apiUpload`); the meeting page shows an upload card while `pending`/`failed`/`cancelled`
+- [x] Tests: 38 unit (formats, filenames) + 23 integration (size limits, signatures, ownership,
+      state conflicts, replace, enqueue failure, real message on the Redis queue); 13 Vitest (upload
+      client incl. refresh and cancel, validation, form, meeting panel); 2 E2E. Verified locally:
+      220 backend, 78 Vitest, 18 Playwright
+
+### 3.2 Processing engine (FFmpeg, no ML)
+
+- [ ] Transcription worker skeleton: `process_meeting` runs stages in order and records
+      `current_stage`, per-stage timings in `details`, `started_at` / `completed_at`
+- [ ] `validating`: ffprobe — has an audio stream, duration ≤ `MAX_RECORDING_DURATION_MINUTES`;
+      sets `meetings.duration` (lights up "Recorded time" on the dashboard)
+- [ ] `extracting_audio` + `normalizing`: ffmpeg → 16 kHz mono WAV at `meetings/<id>/processed/`
+- [ ] Stage → meeting status mapping (`processing` → `transcribing` → `aligning` → `diarizing` →
+      `completed`); failures set `failed` + a user-safe `processing_error`
+- [ ] `GET /meetings/{id}/status`, `POST /meetings/{id}/retry`, `POST /meetings/{id}/cancel`
+- [ ] Beat task that fails jobs stuck in `running` past the task time limit
+- [ ] `Dockerfile.worker` + `transcription-worker` Compose service; CI checks it is running
+- [ ] Tests with a fake transcriber: full pipeline, retry, cancel between stages, redelivered task,
+      corrupt and silent files, over-long recording
+
+### 3.3 Transcription and alignment (WhisperX)
+
+- [ ] `requirements-worker-ml.txt` (WhisperX, CPU torch); separate local venv for the ML worker
+- [ ] `TranscriptionService` interface; WhisperX implementation (`WHISPER_MODEL`, `_DEVICE`,
+      `_COMPUTE_TYPE`), uses `requested_language` or detects and stores `meetings.language`
+- [ ] Alignment for word timestamps; words the aligner can't place keep `NULL` times
+- [ ] `persisting`: segments and words written in one transaction, replacing any earlier output
+      for the meeting (safe on retry)
+- [ ] `GET /meetings/{id}/transcript` (segments with words)
+- [ ] Local smoke test on a short fixture clip (`-m ml`); timing per minute of audio recorded here
+
+### 3.4 Diarization (pyannote)
+
+- [ ] pyannote `speaker-diarization-community-1` with `expected_speakers` as a hint; skipped
+      with a logged reason when `HUGGINGFACE_TOKEN` is unset
+- [ ] Speakers assigned to words and segments; `speakers` rows created as "Speaker 1", "Speaker 2"…
+- [ ] `GET /meetings/{id}/speakers`
+- [ ] Tests: fake diarizer, no-token path, more speakers detected than expected
+
+### 3.5 Live status and processing UI
+
+- [ ] Worker publishes stage events to Redis; `GET /meetings/{id}/events` (SSE, owner only)
+- [ ] Meeting page: stage progress, cancel and retry buttons, failure message; polling fallback
+- [ ] Transcript tab enabled with a read-only transcript (playback sync and editing are Phase 4)
+- [ ] `GET /meetings/{id}/audio`: authenticated streaming of the processed audio with `Range`
+      support
+- [ ] E2E: upload → progress → completed transcript (fake transcriber), cancel, retry
+- [ ] Docs: architecture, API, schema and setup guide (FFmpeg, Hugging Face, ML venv) updated
 
 ## Phase 4 — Interactive transcript
 Player, sync/highlight/auto-scroll, editing, speaker renaming, search, export.

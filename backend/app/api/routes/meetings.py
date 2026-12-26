@@ -1,10 +1,12 @@
 import uuid
 from typing import Annotated
 
-from fastapi import APIRouter, Query, Response, status
+from fastapi import APIRouter, Query, Request, Response, status
+from fastapi.exceptions import RequestValidationError
+from starlette.datastructures import UploadFile
 
 from app.api.dependencies.auth import CurrentUser
-from app.api.dependencies.services import MeetingServiceDep
+from app.api.dependencies.services import MeetingServiceDep, RecordingServiceDep
 from app.schemas.common import ApiResponse, Page, error_responses, ok
 from app.schemas.meeting import (
     MeetingCreate,
@@ -14,6 +16,7 @@ from app.schemas.meeting import (
     MeetingStats,
     MeetingUpdate,
 )
+from app.services.media_formats import ACCEPTED_EXTENSIONS
 
 router = APIRouter(prefix="/meetings", tags=["meetings"], responses=error_responses(401, 403))
 
@@ -109,3 +112,47 @@ async def update_meeting(
 async def delete_meeting(meeting_id: uuid.UUID, user: CurrentUser, meetings: MeetingServiceDep) -> Response:
     await meetings.delete(user, meeting_id)
     return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+
+@router.post(
+    "/{meeting_id}/upload",
+    response_model=ApiResponse[MeetingRead],
+    status_code=status.HTTP_202_ACCEPTED,
+    summary="Upload the meeting's recording and queue it for processing",
+    description="Multipart upload with one part, `file`. Accepted formats: "
+    + ", ".join(f"`{ext}`" for ext in ACCEPTED_EXTENSIONS)
+    + ". The extension, the MIME type and the file's signature must agree (`415 UNSUPPORTED_RECORDING_FORMAT`). "
+    "Files larger than `MAX_UPLOAD_SIZE_MB` are rejected with `413 RECORDING_TOO_LARGE`, before upload when the "
+    "`Content-Length` header already exceeds it. Allowed while the meeting is `pending`, `failed` or `cancelled`; "
+    "uploading again replaces the earlier recording. Returns the meeting with status `queued`. "
+    "`409 MEETING_PROCESSING` while a recording is being processed, `409 RECORDING_ALREADY_PROCESSED` once it is "
+    "`completed`, `503 PROCESSING_UNAVAILABLE` if the file was stored but processing couldn't be queued (the meeting "
+    "is then `failed`)." + _OWNERSHIP_NOTE,
+    responses=error_responses(404, 409, 411, 413, 415, 422, 503),
+    openapi_extra={
+        "requestBody": {
+            "required": True,
+            "content": {
+                "multipart/form-data": {
+                    "schema": {
+                        "type": "object",
+                        "required": ["file"],
+                        "properties": {"file": {"type": "string", "format": "binary", "description": "The recording"}},
+                    }
+                }
+            },
+        }
+    },
+)
+async def upload_recording(
+    meeting_id: uuid.UUID, request: Request, user: CurrentUser, recordings: RecordingServiceDep
+) -> ApiResponse[MeetingRead]:
+    # Cheap checks first, so a large body is never read for a request that would fail anyway.
+    recordings.check_content_length(request.headers.get("content-length"))
+    await recordings.ensure_can_upload(user, meeting_id)
+    async with request.form(max_files=1, max_fields=5) as form:
+        file = form.get("file")
+        if not isinstance(file, UploadFile):
+            raise RequestValidationError([{"loc": ("body", "file"), "msg": "Field required", "type": "missing"}])
+        meeting = await recordings.attach(user, meeting_id, file)
+    return ok(MeetingRead.model_validate(meeting), "Recording uploaded; processing queued")

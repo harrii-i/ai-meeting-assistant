@@ -12,6 +12,8 @@ const MESSAGES: Record<string, string> = {
   INTERNAL_SERVER_ERROR: "Something went wrong on our side. Please try again.",
   MEETING_NOT_FOUND: "This meeting doesn't exist or you don't have access to it.",
   ACCOUNT_INACTIVE: "This account has been deactivated.",
+  MEETING_PROCESSING: "This meeting's recording is already being processed.",
+  PROCESSING_UNAVAILABLE: "The recording was saved, but processing couldn't start. Please try again in a moment.",
 };
 
 export function errorMessage(error: unknown, fallback = "Something went wrong. Please try again."): string {
@@ -41,4 +43,9 @@ export function applyServerErrors<T extends FieldValues>(
     }
   }
   return applied;
+}
+
+/** An upload or request the user (or an unmount) cancelled — not an error to report. */
+export function isAbortError(error: unknown): boolean {
+  return error instanceof DOMException && error.name === "AbortError";
 }

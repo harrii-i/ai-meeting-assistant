@@ -3,6 +3,7 @@
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 
 import { queryKeys } from "@/lib/query-keys";
+import type { UploadOptions } from "@/services/api-client";
 import * as meetingService from "@/services/meeting-service";
 import type { Meeting, MeetingCreateInput, MeetingListParams, MeetingUpdateInput } from "@/types/meeting";
 
@@ -74,5 +75,20 @@ export function useDeleteMeeting() {
       queryClient.removeQueries({ queryKey: queryKeys.meetings.detail(id) });
       return invalidateLists();
     },
+  });
+}
+
+export function useUploadRecording() {
+  const queryClient = useQueryClient();
+  const invalidateLists = useInvalidateMeetingLists();
+  return useMutation({
+    mutationFn: ({ id, file, ...options }: { id: string; file: File } & UploadOptions) =>
+      meetingService.uploadRecording(id, file, options),
+    onSuccess: (meeting) => {
+      queryClient.setQueryData<Meeting>(queryKeys.meetings.detail(meeting.id), meeting);
+      return invalidateLists();
+    },
+    // A failed upload can still change the meeting (e.g. 503 marks it failed), so refetch it.
+    onError: (_error, { id }) => queryClient.invalidateQueries({ queryKey: queryKeys.meetings.detail(id) }),
   });
 }
